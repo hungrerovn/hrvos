@@ -1,2 +1,8 @@
 target/
 *.swp
+target/
+busybox-1.36.1/
+busybox-1.36.1.tar.bz2*
+hrvos-backup.tar.gz
+run.log
+*.swp

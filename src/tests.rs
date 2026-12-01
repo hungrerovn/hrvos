@@ -637,3 +637,140 @@ fn process_reads_stdin_end_to_end() {
     assert_eq!(wait4(p as i64), Ok((p, 42)));
     assert_eq!(free(), before);
 }
+
+// ---- thư mục / cwd / stat ----
+fn build_tar(entries: &[(&str, u8, &[u8])]) -> &'static [u8] {
+    let mut tar: Vec<u8> = Vec::new();
+    for (name, typ, data) in entries {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        let size = alloc::format!("{:011o}\0", data.len());
+        h[124..136].copy_from_slice(size.as_bytes());
+        h[156] = *typ;
+        tar.extend_from_slice(&h);
+        tar.extend_from_slice(data);
+        tar.resize(tar.len().div_ceil(512) * 512, 0);
+    }
+    tar.resize(tar.len() + 1024, 0);
+    Box::leak(tar.into_boxed_slice())
+}
+
+#[test_case]
+fn fs_resolve_paths() {
+    use crate::fs::resolve;
+    assert_eq!(resolve("/", "a/../b/./c"), "/b/c");
+    assert_eq!(resolve("/d", "x"), "/d/x");
+    assert_eq!(resolve("/d", "/x"), "/x");
+    assert_eq!(resolve("/d/e", ".."), "/d");
+    assert_eq!(resolve("/", "../.."), "/"); // ".." ở gốc đứng yên
+    assert_eq!(resolve("/d", "."), "/d");
+    assert_eq!(resolve("/", ""), "/");
+}
+
+#[test_case]
+fn fs_stat_and_list_dir() {
+    use crate::fs::{list_dir_in, stat_in};
+    let tar = build_tar(&[
+        ("d/", b'5', b""),
+        ("d/a.txt", b'0', b"hello"),
+        ("d/sub/b.txt", b'0', b"xy"), // d/sub không có entry riêng: thư mục ngầm
+        ("c.txt", b'0', b"xyz"),
+    ]);
+    assert_eq!(stat_in(tar, "/"), Some((0o040555, 0)));
+    assert_eq!(stat_in(tar, "/d"), Some((0o040555, 0)));
+    assert_eq!(stat_in(tar, "/d/sub"), Some((0o040555, 0)));
+    assert_eq!(stat_in(tar, "/d/a.txt"), Some((0o100444, 5)));
+    assert_eq!(stat_in(tar, "/nope"), None);
+    assert_eq!(stat_in(tar, "/d/a"), None); // tiền tố chuỗi không phải thư mục cha
+    let names = |p: &str| -> Vec<(String, bool)> { list_dir_in(tar, p).unwrap() };
+    let s = |n: &str, d: bool| (String::from(n), d);
+    assert_eq!(names("/"), alloc::vec![s(".", true), s("..", true), s("c.txt", false), s("d", true)]);
+    assert_eq!(names("/d"), alloc::vec![s(".", true), s("..", true), s("a.txt", false), s("sub", true)]);
+    assert_eq!(names("/d/sub"), alloc::vec![s(".", true), s("..", true), s("b.txt", false)]);
+    assert!(list_dir_in(tar, "/c.txt").is_none()); // file thì không liệt kê được
+    assert!(list_dir_in(tar, "/nope").is_none());
+}
+
+#[test_case]
+fn fdtable_dirs_and_cwd() {
+    use crate::fs::FdTable;
+    let mut t = FdTable::new_std();
+    assert_eq!(t.cwd(), "/");
+    let d = t.open("/bin", 0o200000); // O_DIRECTORY
+    assert!(d >= 3);
+    assert_eq!(t.read_slice(d as u64, 10), Err(-21)); // EISDIR
+    assert_eq!(t.stat_info(d as u64), Ok((0o040555, 0)));
+    assert_eq!(t.open("/bin", 1), -21); // ghi vào thư mục
+    assert_eq!(t.open("/hello.txt", 0o200000), -20); // ENOTDIR
+    assert_eq!(t.dir_state(d as u64), Ok((String::from("/bin"), 0)));
+    t.dir_set_pos(d as u64, 2);
+    assert_eq!(t.dir_state(d as u64), Ok((String::from("/bin"), 2)));
+    assert_eq!(t.lseek(d as u64, 0, 0), 0); // rewinddir
+    assert_eq!(t.dir_state(d as u64), Ok((String::from("/bin"), 0)));
+    assert_eq!(t.chdir("/bin"), 0);
+    assert_eq!(t.cwd(), "/bin");
+    assert_eq!(t.stat_path("tool.txt"), Some((0o100444, 5))); // tương đối theo cwd
+    let f = t.open("tool.txt", 0);
+    assert_eq!(t.read_slice(f as u64, 10), Ok(&b"tool\n"[..]));
+    assert_eq!(t.chdir("/hello.txt"), -20);
+    assert_eq!(t.chdir("/nope"), -2);
+    assert_eq!(t.chdir(".."), 0);
+    assert_eq!(t.cwd(), "/");
+}
+
+#[test_case]
+fn process_ls_syscalls_end_to_end() {
+    use crate::kernel::sched::wait4;
+    while wait4(-1).is_ok() {}
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let before = free();
+    let p = crate::kernel::process::spawn_elf(crate::kernel::process::LSDIR_ELF);
+    // 42 = opendir/readdir/stat/getcwd/chdir/uname/clock_gettime/access đều đúng
+    assert_eq!(wait4(p as i64), Ok((p, 42)));
+    assert_eq!(free(), before);
+}
+
+#[test_case]
+fn pipe_basic_counts_and_eof() {
+    use crate::fs::FdTable;
+    let mut t = FdTable::new_std();
+    let (r, w) = t.pipe(false).unwrap();
+    assert!(r >= 3 && w == r + 1);
+    let (p, is_w) = t.pipe_of(w as u64).unwrap();
+    assert!(is_w);
+    p.buf.lock().extend(b"abc".iter().copied());
+    // nhân đôi đầu ghi rồi đóng bản gốc: vẫn còn 1 writer
+    let w2 = t.dup_min(w as u64, 10);
+    assert!(w2 >= 10);
+    assert_eq!(t.close(w as u64), 0);
+    assert_eq!(p.writers.load(Ordering::SeqCst), 1);
+    assert_eq!(t.close(w2 as u64), 0);
+    assert_eq!(p.writers.load(Ordering::SeqCst), 0); // hết writer: reader sẽ thấy EOF sau khi đọc hết "abc"
+    assert_eq!(t.stat_info(r as u64), Ok((0o010600, 0)));
+    assert_eq!(t.lseek(r as u64, 0, 0), -29); // ESPIPE
+    // fork (clone bảng) tăng bộ đếm, drop bảng giảm
+    let t2 = t.clone();
+    assert_eq!(p.readers.load(Ordering::SeqCst), 2);
+    drop(t2);
+    assert_eq!(p.readers.load(Ordering::SeqCst), 1);
+    assert_eq!(t.close(r as u64), 0);
+    assert_eq!(p.readers.load(Ordering::SeqCst), 0); // writer sau đó nhận EPIPE
+}
+
+#[test_case]
+fn fdtable_cloexec_closes_on_exec() {
+    use crate::fs::FdTable;
+    let mut t = FdTable::new_std();
+    let (r, w) = t.pipe(true).unwrap();
+    let keep = t.dup_min_x(0, 20, false);
+    let ce = t.dup_min_x(0, 30, true);
+    assert!(keep >= 20 && ce >= 30);
+    assert!(t.get_cloexec(r as u64) && t.get_cloexec(ce as u64) && !t.get_cloexec(keep as u64));
+    let closed = t.close_cloexec();
+    assert_eq!(closed.len(), 3);
+    assert!(!t.exists(r as u64) && !t.exists(w as u64) && !t.exists(ce as u64));
+    assert!(t.exists(keep as u64));
+    // đóng rồi mở lại fd cũ thì cờ cloexec không còn dính
+    assert_eq!(t.dup2_x(0, r as u64, false), r);
+    assert!(!t.get_cloexec(r as u64));
+}
