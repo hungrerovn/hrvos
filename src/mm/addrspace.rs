@@ -28,12 +28,19 @@ pub struct AddressSpace {
 impl AddressSpace {
     pub fn new() -> Self {
         let off = phys_off();
-        let frame = FRAMES.lock().as_mut().unwrap().allocate_frame().expect("het frame");
+        let frame = alloc_zeroed_frame();
         unsafe {
             let new = (off + frame.start_address().as_u64()) as *mut PageTable;
             let kp4 = KERNEL_P4.get().unwrap();
             let old = (off + kp4.start_address().as_u64()) as *const PageTable;
             core::ptr::copy_nonoverlapping(old, new, 1);
+            // entry 0 (vung thap, chua kernel): deep-copy P3/P2/P1 de process
+            // sua 0x400000 khong lam hong bang cua kernel
+            let e = &mut (&mut *new)[0];
+            if e.flags().contains(F::PRESENT) {
+                let c = clone_table(e.addr().as_u64(), 3);
+                e.set_addr(::x86_64::PhysAddr::new(c), e.flags() | F::USER_ACCESSIBLE);
+            }
         }
         Self { p4: frame }
     }
@@ -74,4 +81,33 @@ impl AddressSpace {
     pub unsafe fn activate(&self) {
         Cr3::write(self.p4, Cr3Flags::empty());
     }
+}
+
+fn alloc_zeroed_frame() -> PhysFrame {
+    let f = FRAMES.lock().as_mut().unwrap().allocate_frame().expect("het frame");
+    unsafe {
+        core::ptr::write_bytes((phys_off() + f.start_address().as_u64()) as *mut u8, 0, 4096);
+    }
+    f
+}
+
+/// Copy bang `level` (3=P3, 2=P2, 1=P1) cung cac bang con (de quy).
+/// Huge page (2MiB/1GiB) giu nguyen entry; frame du lieu van dung chung.
+fn clone_table(src_phys: u64, level: u8) -> u64 {
+    let off = phys_off();
+    let dst = alloc_zeroed_frame();
+    unsafe {
+        let src = (off + src_phys) as *const PageTable;
+        let d = (off + dst.start_address().as_u64()) as *mut PageTable;
+        core::ptr::copy_nonoverlapping(src, d, 1);
+        if level > 1 {
+            for e in (&mut *d).iter_mut() {
+                if e.flags().contains(F::PRESENT) && !e.flags().contains(F::HUGE_PAGE) {
+                    let c = clone_table(e.addr().as_u64(), level - 1);
+                    e.set_addr(::x86_64::PhysAddr::new(c), e.flags() | F::USER_ACCESSIBLE);
+                }
+            }
+        }
+    }
+    dst.start_address().as_u64()
 }

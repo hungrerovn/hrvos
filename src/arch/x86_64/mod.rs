@@ -6,6 +6,7 @@ pub mod syscall;
 pub mod usermode;
 
 pub fn init() {
+    enable_sse();
     gdt::init();
     idt::init();
     pic::init();
@@ -19,5 +20,16 @@ pub fn enable_interrupts() {
 pub fn hlt_loop() -> ! {
     loop {
         unsafe { core::arch::asm!("hlt") }
+    }
+}
+
+fn enable_sse() {
+    use ::x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags};
+    unsafe {
+        Cr0::update(|f| {
+            f.remove(Cr0Flags::EMULATE_COPROCESSOR);
+            f.insert(Cr0Flags::MONITOR_COPROCESSOR);
+        });
+        Cr4::update(|f| f.insert(Cr4Flags::OSFXSR | Cr4Flags::OSXMMEXCPT_ENABLE));
     }
 }

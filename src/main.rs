@@ -67,7 +67,7 @@ fn kernel_demo() {
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
-    kernel::process::run_elf(kernel::process::HELLO_ELF);
+    kernel::process::run_elf(kernel::process::PRINTF_ELF);
 }
 
 #[cfg(not(test))]

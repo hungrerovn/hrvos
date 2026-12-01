@@ -276,3 +276,11 @@ fn elf_loads_and_rejects_garbage() {
     assert!(crate::exec::load(&mut a, &[1, 2, 3, 4]).is_err());
     assert!(crate::exec::load(&mut a, &crate::kernel::process::HELLO_ELF[..60]).is_err());
 }
+
+#[test_case]
+fn elf_musl_static_loads_at_low_addr() {
+    let mut a = crate::mm::addrspace::AddressSpace::new();
+    let i = crate::exec::load_ex(&mut a, crate::kernel::process::PRINTF_ELF).unwrap();
+    assert!(i.entry >= 0x400000 && i.entry < 0x500000);
+    assert!(i.phdr >= 0x400000 && i.phnum > 0 && i.phent == 56);
+}

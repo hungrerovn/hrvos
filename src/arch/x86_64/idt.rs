@@ -10,6 +10,8 @@ lazy_static! {
         let mut idt = InterruptDescriptorTable::new();
         idt.breakpoint.set_handler_fn(breakpoint_handler);
         idt.page_fault.set_handler_fn(page_fault_handler);
+        idt.invalid_opcode.set_handler_fn(invalid_opcode_handler);
+        idt.general_protection_fault.set_handler_fn(gp_handler);
         unsafe {
             idt.double_fault
                 .set_handler_fn(double_fault_handler)
@@ -75,5 +77,15 @@ extern "x86-interrupt" fn page_fault_handler(
     println!("  address: {:?}", addr);
     println!("  error:   {:?}", code);
     println!("{:#?}", frame);
+    super::hlt_loop();
+}
+
+extern "x86-interrupt" fn invalid_opcode_handler(frame: InterruptStackFrame) {
+    crate::println!("EXCEPTION: INVALID OPCODE (#UD)\n{:#?}", frame);
+    super::hlt_loop();
+}
+
+extern "x86-interrupt" fn gp_handler(frame: InterruptStackFrame, code: u64) {
+    crate::println!("EXCEPTION: GENERAL PROTECTION (#GP) code={:#x}\n{:#?}", code, frame);
     super::hlt_loop();
 }

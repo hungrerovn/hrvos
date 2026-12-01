@@ -18,15 +18,27 @@ syscall_entry:
     mov [rip + USER_RSP], rsp
     mov rsp, [rip + KERNEL_RSP]
     push [rip + USER_RSP]
-    push rcx            # user RIP
-    push r11            # user RFLAGS
-    sub rsp, 8          # căn stack 16 byte
-    mov rcx, rdx        # arg3
-    mov rdx, rsi        # arg2
-    mov rsi, rdi        # arg1
-    mov rdi, rax        # số syscall
+    push rcx
+    push r11
+    push rdi
+    push rsi
+    push rdx
+    push r8
+    push r9
+    push r10
+    sub rsp, 8
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, rax
     call syscall_dispatch
     add rsp, 8
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    pop rdi
     pop r11
     pop rcx
     pop rsp
@@ -41,7 +53,7 @@ extern "C" {
 pub fn init() {
     let s = gdt::selectors();
     unsafe {
-        KERNEL_RSP = core::ptr::addr_of!(SYSCALL_STACK) as usize + STACK_SIZE;
+        KERNEL_RSP = (core::ptr::addr_of!(SYSCALL_STACK) as usize + STACK_SIZE) & !15;
         Efer::update(|f| *f |= EferFlags::SYSTEM_CALL_EXTENSIONS);
         Star::write(s.ucode, s.udata, s.kcode, s.kdata).expect("STAR sai thu tu GDT");
         LStar::write(VirtAddr::new(syscall_entry as *const () as u64));
