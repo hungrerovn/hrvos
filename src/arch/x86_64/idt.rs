@@ -1,5 +1,8 @@
 use super::{gdt, pic};
-use crate::{print, println};
+use crate::println;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+pub static TICKS: AtomicU64 = AtomicU64::new(0);
 use ::x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
 use lazy_static::lazy_static;
 
@@ -13,6 +16,8 @@ lazy_static! {
                 .set_stack_index(gdt::DOUBLE_FAULT_IST_INDEX);
         }
         idt[pic::Irq::Timer as u8 as usize].set_handler_fn(timer_handler);
+        idt[pic::Irq::Keyboard as u8 as usize].set_handler_fn(keyboard_handler);
+        idt[pic::Irq::Serial as u8 as usize].set_handler_fn(serial_handler);
         idt
     };
 }
@@ -30,8 +35,29 @@ extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, _code
 }
 
 extern "x86-interrupt" fn timer_handler(_frame: InterruptStackFrame) {
-    print!(".");
+    TICKS.fetch_add(1, Ordering::Relaxed);
     unsafe {
         pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Timer as u8);
+    }
+}
+
+extern "x86-interrupt" fn keyboard_handler(_frame: InterruptStackFrame) {
+    let mut port = ::x86_64::instructions::port::Port::<u8>::new(0x60);
+    let scancode = unsafe { port.read() };
+    println!("[kbd scancode {:#x}]", scancode);
+    unsafe {
+        pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Keyboard as u8);
+    }
+}
+
+extern "x86-interrupt" fn serial_handler(_frame: InterruptStackFrame) {
+    let b = crate::drivers::serial::read_byte();
+    match b {
+        b'\r' => println!(),
+        0x7f => crate::print!("\x08 \x08"),
+        _ => crate::print!("{}", b as char),
+    }
+    unsafe {
+        pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Serial as u8);
     }
 }

@@ -13,3 +13,7 @@ pub fn write_fmt(args: core::fmt::Arguments) {
         SERIAL1.lock().write_fmt(args).unwrap();
     });
 }
+
+pub fn read_byte() -> u8 {
+    SERIAL1.lock().receive()
+}
