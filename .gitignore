@@ -1,8 +1,31 @@
-target/
+# Chặn toàn bộ mặc định
+*
+
+# Cho phép các thư mục code/config của hrvos
+!.gitignore
+!.cargo/
+!.cargo/**
+!src/
+!src/**
+!userland/
+!userland/**
+
+# Các file gốc của repo
+!Cargo.toml
+!Cargo.lock
+!x86_64-hrvos.json
+
+# Chặn lại file rác bên trong các thư mục đã mở
 *.swp
-target/
-busybox-1.36.1/
-busybox-1.36.1.tar.bz2*
-hrvos-backup.tar.gz
-run.log
-*.swp
+*.swo
+*~
+*.tmp
+*.bak
+*.o
+*.bin
+*.elf
+*.tar
+*.img
+*.iso
+__pycache__/
+
