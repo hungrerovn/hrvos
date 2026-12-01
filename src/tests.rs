@@ -539,3 +539,44 @@ fn process_reads_initrd_end_to_end() {
     assert_eq!(wait4(p as i64), Ok((p, 42))); // 42 = fopen/fread/fseek/fclose đều đúng
     assert_eq!(free(), before);
 }
+
+// ---- FS base riêng mỗi task + execve ----
+#[test_case]
+fn sched_fs_base_is_per_task() {
+    use crate::kernel::sched::{exit_code, set_current_fs_base, spawn, wait4, yield_now};
+    use ::x86_64::registers::model_specific::FsBase;
+    while wait4(-1).is_ok() {}
+    let mk = |v: u64| {
+        spawn(move || {
+            set_current_fs_base(v);
+            for _ in 0..5 {
+                yield_now();
+            }
+            let ok = FsBase::read().as_u64() == v;
+            exit_code(if ok { 0 } else { 1 })
+        })
+    };
+    let a = mk(0x1000);
+    let b = mk(0x2000);
+    assert_eq!(wait4(a as i64), Ok((a, 0)));
+    assert_eq!(wait4(b as i64), Ok((b, 0)));
+}
+
+#[test_case]
+fn initrd_elf_is_aligned() {
+    let f = crate::fs::lookup("/args.elf").unwrap();
+    assert_eq!(f.as_ptr() as usize % 16, 0);
+    assert_eq!(&f[..4], b"\x7fELF");
+}
+
+#[test_case]
+fn process_fork_exec_end_to_end() {
+    use crate::kernel::sched::wait4;
+    while wait4(-1).is_ok() {}
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let before = free();
+    let p = crate::kernel::process::spawn_elf(crate::kernel::process::EXECER_ELF);
+    // 42 = con execve /args.elf với argv={"args","x"}, envp={"A=1"} và args.elf tự kiểm tra đúng
+    assert_eq!(wait4(p as i64), Ok((p, 42)));
+    assert_eq!(free(), before); // ảnh cũ của con được trả khi exec, không rò frame
+}

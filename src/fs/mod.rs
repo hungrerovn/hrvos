@@ -14,7 +14,12 @@ const MAX_FDS: usize = 64;
 const S_IFREG_RO: u32 = 0o100444;
 const S_IFCHR: u32 = 0o020620;
 
-pub static INITRD: &[u8] = include_bytes!("../../userland/initrd.tar");
+#[repr(C, align(16))]
+struct Aligned<T: ?Sized>(T);
+
+// Căn 16 byte: dữ liệu file nằm ở offset bội 512 nên ELF trong initrd cũng căn 16 (xmas_elf cần).
+static INITRD_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/initrd.tar"));
+pub static INITRD: &[u8] = &INITRD_ALIGNED.0;
 
 // ---- đọc tar ----
 

@@ -7,6 +7,8 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 use ::x86_64::instructions::interrupts;
+use ::x86_64::registers::model_specific::FsBase;
+use ::x86_64::VirtAddr;
 
 const STACK_SIZE: usize = 32 * 1024;
 
@@ -49,6 +51,7 @@ struct Task {
     parent: Option<u64>,
     exit_code: i64,
     fds: crate::fs::FdTable,
+    fs_base: u64, // TLS của musl; lưu/khôi phục lúc chuyển task
 }
 
 impl Task {
@@ -101,6 +104,7 @@ pub fn init() {
         parent: None,
         exit_code: 0,
         fds: crate::fs::FdTable::new_std(),
+        fs_base: 0,
     }));
     s.next_id = 1;
 }
@@ -128,6 +132,7 @@ pub fn spawn<F: FnOnce() + Send + 'static>(f: F) -> u64 {
         parent: None,
         exit_code: 0,
         fds: crate::fs::FdTable::new_std(),
+        fs_base: 0,
     });
     interrupts::without_interrupts(|| {
         let mut s = SCHED.lock();
@@ -172,12 +177,14 @@ pub fn yield_now() {
                 let new = s.tasks[next].rsp;
                 let cr3 = s.tasks[next].asp.as_ref().map(|a| a.p4());
                 let kst = s.tasks[next].kstack_top();
-                Some((old, new, fpu, cr3, kst))
+                s.tasks[cur].fs_base = FsBase::read().as_u64(); // cất TLS của task sắp bị cắt
+                let fsb = s.tasks[next].fs_base;
+                Some((old, new, fpu, cr3, kst, fsb))
             }
         }; // nhả SCHED trước khi switch
         drop(grave); // giải phóng stack + frame của task chết
 
-        if let Some((old, new, fpu, cr3, kst)) = sw {
+        if let Some((old, new, fpu, cr3, kst, fsb)) = sw {
             unsafe {
                 fxsave(fpu);
                 match cr3 {
@@ -188,6 +195,7 @@ pub fn yield_now() {
                     gdt::set_kernel_stack(t);
                     sysarch::set_kernel_stack(t as usize);
                 }
+                FsBase::write(VirtAddr::new(fsb)); // TLS của task sắp chạy
                 switch_context(old, new);
                 fxrstor(fpu); // quay lại đây khi task này được chạy tiếp
             }
@@ -254,6 +262,29 @@ pub fn with_current_fds<R>(f: impl FnOnce(&mut crate::fs::FdTable) -> R) -> R {
         let mut s = SCHED.lock();
         let c = s.current;
         f(&mut s.tasks[c].fds)
+    })
+}
+
+/// Đặt FS base cho task hiện tại (ghi MSR + lưu vào task để lần chuyển task sau khôi phục đúng).
+pub fn set_current_fs_base(v: u64) {
+    interrupts::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let c = s.current;
+        s.tasks[c].fs_base = v;
+        FsBase::write(VirtAddr::new(v));
+    });
+}
+
+/// Thay address space của task hiện tại (execve), kích hoạt cái mới, TRẢ LẠI cái cũ để caller
+/// drop ngoài lock.
+pub fn replace_address_space(asp: AddressSpace) -> Option<AddressSpace> {
+    interrupts::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let c = s.current;
+        let p4 = asp.p4();
+        let old = s.tasks[c].asp.replace(asp);
+        addrspace::activate_p4(p4);
+        old
     })
 }
 

@@ -24,6 +24,7 @@ pub extern "C" fn syscall_dispatch7(
 ) -> i64 {
     match nr {
         57 => return sys_fork(frame),
+        59 => return sys_execve(a1, a2, a3),
         56 if a1 == 17 && a2 == 0 => return sys_fork(frame), // clone(SIGCHLD, 0)
         _ => {}
     }
@@ -36,11 +37,13 @@ fn sys_fork(frame: *mut u64) -> i64 {
         None => return EINVAL,
     };
     let child_fds = with_current_fds(|f| f.clone());
+    let parent_fs = ::x86_64::registers::model_specific::FsBase::read().as_u64();
     let mut saved = [0u64; FRAME_WORDS];
     unsafe { core::ptr::copy_nonoverlapping(frame, saved.as_mut_ptr(), FRAME_WORDS) };
     let pid = crate::kernel::sched::spawn(move || {
         crate::kernel::sched::attach_address_space(child_asp);
         crate::kernel::sched::set_current_fds(child_fds);
+        crate::kernel::sched::set_current_fs_base(parent_fs); // con thừa hưởng TLS của cha
         unsafe { crate::arch::x86_64::syscall::return_to_user(saved.as_ptr()) }
     });
     pid as i64
@@ -155,7 +158,7 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
     if code != ARCH_SET_FS || addr >= USER_END {
         return EINVAL;
     }
-    ::x86_64::registers::model_specific::FsBase::write(::x86_64::VirtAddr::new(addr));
+    crate::kernel::sched::set_current_fs_base(addr);
     0
 }
 
@@ -249,6 +252,47 @@ fn sys_fstat(fd: u64, out: u64) -> i64 {
             unsafe { core::ptr::copy_nonoverlapping(st.as_ptr(), out as *mut u8, 144) };
             0
         }
+        Err(e) => e,
+    }
+}
+
+fn user_str_array(ptr: u64) -> Result<alloc::vec::Vec<alloc::string::String>, i64> {
+    let mut v = alloc::vec::Vec::new();
+    if ptr == 0 {
+        return Ok(v);
+    }
+    for i in 0..32u64 {
+        let p = ptr.checked_add(i * 8).ok_or(EFAULT)?;
+        if !user_range_ok(p, 8) {
+            return Err(EFAULT);
+        }
+        let s = unsafe { (p as *const u64).read_unaligned() };
+        if s == 0 {
+            return Ok(v);
+        }
+        v.push(user_cstr(s)?);
+    }
+    Err(-7) // E2BIG
+}
+
+/// execve(path, argv, envp). Thành công thì không bao giờ quay lại.
+fn sys_execve(path: u64, argv: u64, envp: u64) -> i64 {
+    // closure: mọi String/Vec bị drop khi closure trả về, TRƯỚC khi nhảy vào ring 3
+    let r = (|| -> Result<(u64, u64), i64> {
+        let p = user_cstr(path)?;
+        let elf = crate::fs::lookup(&p).ok_or(-2i64)?; // ENOENT
+        let mut av = user_str_array(argv)?;
+        let ev = user_str_array(envp)?;
+        if av.is_empty() {
+            av.push(p.clone());
+        }
+        crate::kernel::process::exec_replace(elf, &av, &ev).map_err(|e| {
+            println!("execve loi: {}", e);
+            -8i64 // ENOEXEC
+        })
+    })();
+    match r {
+        Ok((entry, sp)) => unsafe { crate::arch::x86_64::usermode::enter_usermode(entry, sp) },
         Err(e) => e,
     }
 }
