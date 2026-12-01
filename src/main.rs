@@ -13,6 +13,7 @@ mod arch;
 mod drivers;
 mod kernel;
 mod mm;
+mod syscall;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -85,8 +86,7 @@ fn user_demo() {
         mapper.map_to(Page::containing_address(VirtAddr::new(stack_va)), stack_frame, flags, fa).unwrap().flush();
         // code máy: `jmp $` = EB FE
         let dst = (off + code_frame.start_address().as_u64()) as *mut u8;
-        dst.write(0xEB);
-        dst.add(1).write(0xFE);
+        core::ptr::copy_nonoverlapping(USER_PROG.as_ptr(), dst, USER_PROG.len());
     }
     drop(g);
     println!("Vao ring 3...");
@@ -105,3 +105,18 @@ fn panic(info: &PanicInfo) -> ! {
 fn panic(info: &PanicInfo) -> ! {
     testing::test_panic_handler(info)
 }
+
+#[cfg(not(test))]
+const USER_PROG: &[u8] = &[
+    0xB8, 1, 0, 0, 0,             // mov eax, 1      (write)
+    0xBF, 1, 0, 0, 0,             // mov edi, 1      (stdout)
+    0x48, 0x8D, 0x35, 18, 0, 0, 0, // lea rsi, [rip+18] -> msg
+    0xBA, 19, 0, 0, 0,            // mov edx, 19
+    0x0F, 0x05,                   // syscall
+    0xB8, 60, 0, 0, 0,            // mov eax, 60     (exit)
+    0x31, 0xFF,                   // xor edi, edi
+    0x0F, 0x05,                   // syscall
+    0xEB, 0xFE,                   // jmp $
+    b'H', b'e', b'l', b'l', b'o', b' ', b'f', b'r', b'o', b'm', b' ',
+    b'r', b'i', b'n', b'g', b' ', b'3', b'!', b'\n',
+];

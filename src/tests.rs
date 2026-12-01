@@ -225,3 +225,15 @@ fn sched_preemption_without_yield() {
     }
     assert!(CNT_A.load(Ordering::Relaxed) > 0 && CNT_B.load(Ordering::Relaxed) > 0);
 }
+
+// ---- Syscall ----
+#[test_case]
+fn syscall_unknown_is_enosys() {
+    assert_eq!(crate::syscall::syscall_dispatch(999, 0, 0, 0), -38);
+}
+
+#[test_case]
+fn syscall_write_validates_args() {
+    assert_eq!(crate::syscall::syscall_dispatch(1, 9, 0, 0), -9); // fd sai
+    assert_eq!(crate::syscall::syscall_dispatch(1, 1, 0xffff_8000_0000_0000, 8), -14); // con trỏ kernel
+}
