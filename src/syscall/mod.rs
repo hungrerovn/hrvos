@@ -1,4 +1,4 @@
-use crate::kernel::sched::{current_id, with_current_asp};
+use crate::kernel::sched::{current_id, with_current_asp, with_current_fds};
 use crate::mm::addrspace::user_range_ok;
 use crate::println;
 
@@ -35,10 +35,12 @@ fn sys_fork(frame: *mut u64) -> i64 {
         Some(a) => a,
         None => return EINVAL,
     };
+    let child_fds = with_current_fds(|f| f.clone());
     let mut saved = [0u64; FRAME_WORDS];
     unsafe { core::ptr::copy_nonoverlapping(frame, saved.as_mut_ptr(), FRAME_WORDS) };
     let pid = crate::kernel::sched::spawn(move || {
         crate::kernel::sched::attach_address_space(child_asp);
+        crate::kernel::sched::set_current_fds(child_fds);
         unsafe { crate::arch::x86_64::syscall::return_to_user(saved.as_ptr()) }
     });
     pid as i64
@@ -61,7 +63,15 @@ fn sys_wait4(pid: u64, status: u64) -> i64 {
 
 pub fn syscall_dispatch5(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 {
     match nr {
+        0 => sys_read(a1, a2, a3),
         1 => sys_write(a1, a2, a3),
+        2 => sys_open(a1, a2),
+        3 => with_current_fds(|f| f.close(a1)),
+        5 => sys_fstat(a1, a2),
+        8 => with_current_fds(|f| f.lseek(a1, a2 as i64, a3)),
+        19 => sys_readv(a1, a2, a3),
+        72 => 0, // fcntl (F_SETFD cloexec của musl fopen): chưa có exec nên bỏ qua
+        257 => sys_open(a2, a3), // openat: bỏ qua dirfd, chỉ hỗ trợ đường dẫn tuyệt đối/tương đối từ gốc initrd
         9 => sys_mmap(a2, a4, a5),
         10 | 28 => 0, // mprotect, madvise: chưa có NX nên bỏ qua
         11 => sys_munmap(a1, a2),
@@ -100,10 +110,13 @@ fn sys_munmap(addr: u64, len: u64) -> i64 {
 }
 
 fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
-    if fd != 1 && fd != 2 {
-        return EBADF;
+    if !with_current_fds(|f| f.is_console(fd)) {
+        return EBADF; // ghi vào file initrd: chưa hỗ trợ
     }
     let len = len.min(4096);
+    if len == 0 {
+        return 0; // musl flush buffer rỗng: base=NULL, len=0; from_raw_parts(NULL) là UB
+    }
     if !user_range_ok(buf, len) {
         return EFAULT;
     }
@@ -115,7 +128,7 @@ fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
 }
 
 fn sys_writev(fd: u64, iov: u64, cnt: u64) -> i64 {
-    if fd != 1 && fd != 2 {
+    if !with_current_fds(|f| f.is_console(fd)) {
         return EBADF;
     }
     if cnt > 16 {
@@ -159,4 +172,83 @@ fn sys_sigprocmask(oldset: u64, size: u64) -> i64 {
         unsafe { (oldset as *mut u64).write_unaligned(0) };
     }
     0
+}
+
+/// Đọc chuỗi C từ user (tối đa 255 byte, kiểm tra từng trang).
+fn user_cstr(ptr: u64) -> Result<alloc::string::String, i64> {
+    let mut bytes = alloc::vec::Vec::new();
+    for i in 0..256u64 {
+        let p = ptr.checked_add(i).ok_or(EFAULT)?;
+        if !user_range_ok(p, 1) {
+            return Err(EFAULT);
+        }
+        let b = unsafe { *(p as *const u8) };
+        if b == 0 {
+            return alloc::string::String::from_utf8(bytes).map_err(|_| EINVAL);
+        }
+        bytes.push(b);
+    }
+    Err(-36) // ENAMETOOLONG
+}
+
+fn sys_open(path: u64, flags: u64) -> i64 {
+    match user_cstr(path) {
+        Ok(p) => with_current_fds(|f| f.open(&p, flags)),
+        Err(e) => e,
+    }
+}
+
+fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
+    let len = len.min(65536);
+    if len == 0 {
+        return 0;
+    }
+    if !user_range_ok(buf, len) {
+        return EFAULT;
+    }
+    match with_current_fds(|f| f.read_slice(fd, len as usize)) {
+        Ok(chunk) => {
+            unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), buf as *mut u8, chunk.len()) };
+            chunk.len() as i64
+        }
+        Err(e) => e,
+    }
+}
+
+fn sys_readv(fd: u64, iov: u64, cnt: u64) -> i64 {
+    if cnt > 16 {
+        return EINVAL;
+    }
+    if !user_range_ok(iov, cnt * 16) {
+        return EFAULT;
+    }
+    let mut total = 0i64;
+    for i in 0..cnt {
+        let p = iov + i * 16;
+        let (base, len) = unsafe { (*(p as *const u64), *((p + 8) as *const u64)) };
+        let r = sys_read(fd, base, len);
+        if r < 0 {
+            return if total > 0 { total } else { r };
+        }
+        total += r;
+        if (r as u64) < len {
+            break; // đọc ngắn: hết file
+        }
+    }
+    total
+}
+
+fn sys_fstat(fd: u64, out: u64) -> i64 {
+    if !user_range_ok(out, 144) {
+        return EFAULT;
+    }
+    match with_current_fds(|f| f.stat_info(fd)) {
+        Ok((mode, size)) => {
+            let mut st = [0u8; 144];
+            crate::fs::fill_stat(&mut st, mode, size);
+            unsafe { core::ptr::copy_nonoverlapping(st.as_ptr(), out as *mut u8, 144) };
+            0
+        }
+        Err(e) => e,
+    }
 }

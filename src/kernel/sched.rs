@@ -48,6 +48,7 @@ struct Task {
     fpu: Box<FxArea>,
     parent: Option<u64>,
     exit_code: i64,
+    fds: crate::fs::FdTable,
 }
 
 impl Task {
@@ -99,6 +100,7 @@ pub fn init() {
         fpu: FxArea::new(),
         parent: None,
         exit_code: 0,
+        fds: crate::fs::FdTable::new_std(),
     }));
     s.next_id = 1;
 }
@@ -125,6 +127,7 @@ pub fn spawn<F: FnOnce() + Send + 'static>(f: F) -> u64 {
         fpu: FxArea::new(),
         parent: None,
         exit_code: 0,
+        fds: crate::fs::FdTable::new_std(),
     });
     interrupts::without_interrupts(|| {
         let mut s = SCHED.lock();
@@ -243,6 +246,19 @@ pub fn with_current_asp<R>(f: impl FnOnce(&mut AddressSpace) -> R) -> Option<R> 
         let c = s.current;
         s.tasks[c].asp.as_mut().map(f)
     })
+}
+
+/// Truy cập bảng fd của task hiện tại (ngắt tắt trong lúc giữ lock: closure phải ngắn, không chép sang user).
+pub fn with_current_fds<R>(f: impl FnOnce(&mut crate::fs::FdTable) -> R) -> R {
+    interrupts::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let c = s.current;
+        f(&mut s.tasks[c].fds)
+    })
+}
+
+pub fn set_current_fds(t: crate::fs::FdTable) {
+    with_current_fds(|f| *f = t);
 }
 
 pub fn current_id() -> u64 {

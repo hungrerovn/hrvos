@@ -18,6 +18,9 @@ pub static MEM_ELF: &[u8] = &MEM_ALIGNED.0;
 static FORK_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/fork.elf"));
 pub static FORK_ELF: &[u8] = &FORK_ALIGNED.0;
 
+static CAT_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/cat.elf"));
+pub static CAT_ELF: &[u8] = &CAT_ALIGNED.0;
+
 const STACK_VA: u64 = 0x0000_7000_0000_0000;
 const STACK_PAGES: u64 = 4;
 

@@ -471,3 +471,71 @@ fn process_fork_wait_end_to_end() {
     assert_eq!(wait4(p as i64), Ok((p, 42))); // 42 = cha tự kiểm tra x, pid, exit code con
     assert_eq!(free(), before); // cha và con đều dọn sạch frame
 }
+
+// ---- initrd + fd ----
+#[test_case]
+fn initrd_lookup_finds_file() {
+    assert_eq!(crate::fs::lookup("/hello.txt"), Some(&b"Hello from initrd\n"[..]));
+    assert_eq!(crate::fs::lookup("hello.txt"), Some(&b"Hello from initrd\n"[..]));
+    assert_eq!(crate::fs::lookup("./hello.txt"), Some(&b"Hello from initrd\n"[..]));
+    assert_eq!(crate::fs::lookup("/nope"), None);
+}
+
+#[test_case]
+fn tar_parser_handles_dirs_and_padding() {
+    fn entry(tar: &mut Vec<u8>, name: &str, typ: u8, data: &[u8]) {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        let size = alloc::format!("{:011o}\0", data.len());
+        h[124..136].copy_from_slice(size.as_bytes());
+        h[156] = typ;
+        tar.extend_from_slice(&h);
+        tar.extend_from_slice(data);
+        tar.resize(tar.len().div_ceil(512) * 512, 0);
+    }
+    let mut tar = Vec::new();
+    entry(&mut tar, "d/", b'5', b"");
+    entry(&mut tar, "d/a.txt", b'0', b"hello");
+    entry(&mut tar, "d/b.txt", b'0', &[7u8; 600]); // vượt 1 block
+    entry(&mut tar, "c.txt", b'0', b"xyz");
+    tar.resize(tar.len() + 1024, 0);
+    let tar: &'static [u8] = Box::leak(tar.into_boxed_slice());
+    assert_eq!(crate::fs::lookup_in(tar, "/d/a.txt"), Some(&b"hello"[..]));
+    assert_eq!(crate::fs::lookup_in(tar, "d/b.txt").unwrap().len(), 600);
+    assert_eq!(crate::fs::lookup_in(tar, "c.txt"), Some(&b"xyz"[..]));
+    assert_eq!(crate::fs::lookup_in(tar, "d/"), None); // thư mục không phải file thường
+}
+
+#[test_case]
+fn fdtable_open_read_seek_close() {
+    use crate::fs::FdTable;
+    let mut t = FdTable::new_std();
+    assert_eq!(t.open("/nope", 0), -2);
+    assert_eq!(t.open("/hello.txt", 1), -30); // O_WRONLY: initrd chỉ đọc
+    let fd = t.open("/hello.txt", 0);
+    assert_eq!(fd, 3); // sau stdin/stdout/stderr
+    assert_eq!(t.read_slice(fd as u64, 5), Ok(&b"Hello"[..]));
+    assert_eq!(t.read_slice(fd as u64, 100), Ok(&b" from initrd\n"[..]));
+    assert_eq!(t.read_slice(fd as u64, 100), Ok(&b""[..])); // EOF
+    assert_eq!(t.lseek(fd as u64, 6, 0), 6);
+    assert_eq!(t.read_slice(fd as u64, 4), Ok(&b"from"[..]));
+    assert_eq!(t.lseek(fd as u64, -3, 1), 7);
+    assert_eq!(t.lseek(fd as u64, 0, 2), 18);
+    assert_eq!(t.lseek(fd as u64, -1, 0), -22);
+    assert_eq!(t.stat_info(fd as u64), Ok((0o100444, 18)));
+    assert_eq!(t.lseek(1, 0, 0), -29); // console: ESPIPE
+    assert_eq!(t.close(fd as u64), 0);
+    assert_eq!(t.close(fd as u64), -9);
+    assert_eq!(t.open("/hello.txt", 0), 3); // slot được tái dùng
+}
+
+#[test_case]
+fn process_reads_initrd_end_to_end() {
+    use crate::kernel::sched::wait4;
+    while wait4(-1).is_ok() {}
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let before = free();
+    let p = crate::kernel::process::spawn_elf(crate::kernel::process::CAT_ELF);
+    assert_eq!(wait4(p as i64), Ok((p, 42))); // 42 = fopen/fread/fseek/fclose đều đúng
+    assert_eq!(free(), before);
+}

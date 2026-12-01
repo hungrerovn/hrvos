@@ -12,6 +12,7 @@ mod util;
 mod arch;
 mod drivers;
 mod exec;
+mod fs;
 mod kernel;
 mod mm;
 mod syscall;
