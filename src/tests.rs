@@ -381,3 +381,40 @@ fn syscall_getpid_and_mmap_reject() {
     assert_eq!(crate::syscall::syscall_dispatch(39, 0, 0, 0), 0); // kernel_main = task 0
     assert_eq!(crate::syscall::syscall_dispatch(11, 1, 4096, 0), -22); // addr không căn trang
 }
+
+// ---- Cha/con, zombie, wait4 ----
+#[test_case]
+fn sched_wait4_collects_exit_codes() {
+    use crate::kernel::sched::{exit_code, spawn, wait4};
+    while wait4(-1).is_ok() {} // dọn zombie của các test trước
+    let c = spawn(|| exit_code(7));
+    assert_eq!(wait4(c as i64), Ok((c, 7)));
+    assert_eq!(wait4(c as i64), Err(-10)); // thu rồi thì hết
+
+    let a = spawn(|| exit_code(1));
+    let b = spawn(|| exit_code(2));
+    let d = spawn(|| exit_code(3));
+    let mut sum = 0;
+    let mut pids = alloc::vec::Vec::new();
+    for _ in 0..3 {
+        let (p, code) = wait4(-1).unwrap();
+        pids.push(p);
+        sum += code;
+    }
+    pids.sort();
+    assert_eq!(pids, alloc::vec![a, b, d]);
+    assert_eq!(sum, 6);
+    assert_eq!(wait4(-1), Err(-10));
+}
+
+#[test_case]
+fn sched_nested_wait() {
+    use crate::kernel::sched::{exit_code, spawn, wait4};
+    while wait4(-1).is_ok() {}
+    let mid = spawn(|| {
+        let g = spawn(|| exit_code(5));
+        let (_, c) = wait4(g as i64).unwrap();
+        exit_code(c + 10)
+    });
+    assert_eq!(wait4(mid as i64), Ok((mid, 15)));
+}

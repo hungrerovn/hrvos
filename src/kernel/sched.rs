@@ -46,6 +46,8 @@ struct Task {
     stack: Option<Box<[u8]>>, // task 0 (kernel_main) dùng stack của bootloader
     asp: Option<AddressSpace>,
     fpu: Box<FxArea>,
+    parent: Option<u64>,
+    exit_code: i64,
 }
 
 impl Task {
@@ -58,9 +60,10 @@ struct Scheduler {
     tasks: Vec<Box<Task>>,
     current: usize,
     next_id: u64,
+    zombies: Vec<(u64, u64, i64)>, // (pid, parent, exit code)
 }
 
-static SCHED: Mutex<Scheduler> = Mutex::new(Scheduler { tasks: Vec::new(), current: 0, next_id: 0 });
+static SCHED: Mutex<Scheduler> = Mutex::new(Scheduler { tasks: Vec::new(), current: 0, next_id: 0, zombies: Vec::new() });
 
 impl Scheduler {
     /// Chuyển task chết (trừ task đang chạy) vào `grave` để drop SAU khi nhả lock.
@@ -69,7 +72,13 @@ impl Scheduler {
         let mut i = 0;
         while i < self.tasks.len() {
             if self.tasks[i].state == State::Dead && self.tasks[i].id != cur_id {
-                grave.push(self.tasks.remove(i));
+                let t = self.tasks.remove(i);
+                if let Some(p) = t.parent {
+                    self.zombies.push((t.id, p, t.exit_code));
+                }
+                let tid = t.id;
+                self.zombies.retain(|z| z.1 != tid); // cha chết: bỏ zombie của nó
+                grave.push(t);
             } else {
                 i += 1;
             }
@@ -88,11 +97,13 @@ pub fn init() {
         stack: None,
         asp: None,
         fpu: FxArea::new(),
+        parent: None,
+        exit_code: 0,
     }));
     s.next_id = 1;
 }
 
-pub fn spawn<F: FnOnce() + Send + 'static>(f: F) {
+pub fn spawn<F: FnOnce() + Send + 'static>(f: F) -> u64 {
     let stack = vec![0u8; STACK_SIZE].into_boxed_slice();
     let top = (stack.as_ptr() as usize + STACK_SIZE) & !15;
     let sp = top - 8 * 8;
@@ -112,13 +123,18 @@ pub fn spawn<F: FnOnce() + Send + 'static>(f: F) {
         stack: Some(stack),
         asp: None,
         fpu: FxArea::new(),
+        parent: None,
+        exit_code: 0,
     });
     interrupts::without_interrupts(|| {
         let mut s = SCHED.lock();
         task.id = s.next_id;
+        task.parent = Some(s.tasks[s.current].id);
         s.next_id += 1;
+        let id = task.id;
         s.tasks.push(task);
-    });
+        id
+    })
 }
 
 /// Gắn address space cho task hiện tại và kích hoạt nó.
@@ -189,9 +205,14 @@ extern "C" fn task_trampoline() -> ! {
 }
 
 pub fn exit() -> ! {
+    exit_code(0)
+}
+
+pub fn exit_code(code: i64) -> ! {
     interrupts::without_interrupts(|| {
         let mut s = SCHED.lock();
         let c = s.current;
+        s.tasks[c].exit_code = code;
         s.tasks[c].state = State::Dead;
     });
     loop {
@@ -229,4 +250,33 @@ pub fn current_id() -> u64 {
         let s = SCHED.lock();
         s.tasks[s.current].id
     })
+}
+
+pub const ECHILD: i64 = -10;
+
+/// pid = -1: bất kỳ con. Ok((pid, exit_code)) hoặc Err(ECHILD) nếu không còn con.
+pub fn wait4(pid: i64) -> Result<(u64, i64), i64> {
+    loop {
+        let r = interrupts::without_interrupts(|| {
+            let mut s = SCHED.lock();
+            let me = s.tasks[s.current].id;
+            if let Some(i) = s
+                .zombies
+                .iter()
+                .position(|z| z.1 == me && (pid == -1 || z.0 as i64 == pid))
+            {
+                let z = s.zombies.remove(i);
+                return Some(Ok((z.0, z.2)));
+            }
+            let has_child = s
+                .tasks
+                .iter()
+                .any(|t| t.parent == Some(me) && (pid == -1 || t.id as i64 == pid));
+            if has_child { None } else { Some(Err(ECHILD)) }
+        });
+        if let Some(r) = r {
+            return r;
+        }
+        yield_now();
+    }
 }

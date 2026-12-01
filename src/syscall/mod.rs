@@ -105,5 +105,5 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
 
 fn sys_exit(code: u64) -> i64 {
     println!("[process exit, code={}]", code);
-    crate::kernel::sched::exit()
+    crate::kernel::sched::exit_code(code as i64)
 }
