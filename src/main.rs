@@ -18,6 +18,7 @@ pub extern "C" fn _start() -> ! {
     // test 1: breakpoint, phải in "EXCEPTION: BREAKPOINT" rồi chạy tiếp
     ::x86_64::instructions::interrupts::int3();
     println!("Sau int3 van song!");
+    arch::x86_64::enable_interrupts();
 
     // test 2 (bỏ comment để thử double fault):
     // unsafe { *(0xdeadbeef as *mut u8) = 42; }
