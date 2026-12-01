@@ -109,3 +109,16 @@ fn exit() -> ! {
 pub fn task_count() -> usize {
     interrupts::without_interrupts(|| SCHED.lock().tasks.len())
 }
+
+static PREEMPT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_preempt(on: bool) {
+    PREEMPT.store(on, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Gọi từ timer handler, SAU khi đã gửi EOI.
+pub fn tick() {
+    if PREEMPT.load(core::sync::atomic::Ordering::Relaxed) {
+        yield_now();
+    }
+}

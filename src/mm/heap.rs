@@ -8,7 +8,7 @@ pub const HEAP_START: usize = 0x_4444_0000_0000;
 pub const HEAP_SIZE: usize = 1024 * 1024; // 1 MiB
 
 #[global_allocator]
-static ALLOCATOR: LockedHeap = LockedHeap::empty();
+static ALLOCATOR: IrqSafeHeap = IrqSafeHeap(LockedHeap::empty());
 
 pub fn init(
     mapper: &mut impl Mapper<Size4KiB>,
@@ -23,6 +23,17 @@ pub fn init(
         unsafe { mapper.map_to(page, frame, flags, fa)?.flush() };
         addr += 4096;
     }
-    unsafe { ALLOCATOR.lock().init(HEAP_START as *mut u8, HEAP_SIZE) };
+    unsafe { ALLOCATOR.0.lock().init(HEAP_START as *mut u8, HEAP_SIZE) };
     Ok(())
+}
+
+pub struct IrqSafeHeap(LockedHeap);
+
+unsafe impl core::alloc::GlobalAlloc for IrqSafeHeap {
+    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
+        ::x86_64::instructions::interrupts::without_interrupts(|| self.0.alloc(l))
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
+        ::x86_64::instructions::interrupts::without_interrupts(|| self.0.dealloc(p, l))
+    }
 }

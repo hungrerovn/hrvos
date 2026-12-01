@@ -58,6 +58,8 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
+    #[cfg(not(test))]
+    demo();
 
     arch::x86_64::hlt_loop()
 }
@@ -73,4 +75,21 @@ fn panic(info: &PanicInfo) -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     testing::test_panic_handler(info)
+}
+
+#[cfg(not(test))]
+fn busy(c: char) {
+    loop {
+        print!("{}", c);
+        for _ in 0..5_000_000 {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn demo() {
+    kernel::sched::spawn(|| busy('A'));
+    kernel::sched::spawn(|| busy('B'));
+    kernel::sched::set_preempt(true);
 }

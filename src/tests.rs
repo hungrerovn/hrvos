@@ -190,3 +190,38 @@ fn sched_dead_tasks_are_reaped() {
     }
     assert_eq!(task_count(), 1); // chỉ còn kernel_main
 }
+
+// ---- Preemptive ----
+static STOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static CNT_A: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static CNT_B: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn spin_a() {
+    while !STOP.load(Ordering::Relaxed) {
+        CNT_A.fetch_add(1, Ordering::Relaxed);
+    }
+}
+fn spin_b() {
+    while !STOP.load(Ordering::Relaxed) {
+        CNT_B.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test_case]
+fn sched_preemption_without_yield() {
+    use crate::kernel::sched::{set_preempt, spawn, yield_now};
+    STOP.store(false, Ordering::SeqCst);
+    spawn(spin_a);
+    spawn(spin_b);
+    set_preempt(true);
+    // spin_a/spin_b không bao giờ yield: chỉ timer mới cắt được
+    while CNT_A.load(Ordering::Relaxed) == 0 || CNT_B.load(Ordering::Relaxed) == 0 {
+        unsafe { core::arch::asm!("hlt") }
+    }
+    set_preempt(false);
+    STOP.store(true, Ordering::SeqCst);
+    for _ in 0..6 {
+        yield_now();
+    }
+    assert!(CNT_A.load(Ordering::Relaxed) > 0 && CNT_B.load(Ordering::Relaxed) > 0);
+}

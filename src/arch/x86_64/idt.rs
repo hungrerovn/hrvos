@@ -40,6 +40,7 @@ extern "x86-interrupt" fn timer_handler(_frame: InterruptStackFrame) {
     unsafe {
         pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Timer as u8);
     }
+    crate::kernel::sched::tick();
 }
 
 extern "x86-interrupt" fn keyboard_handler(_frame: InterruptStackFrame) {
