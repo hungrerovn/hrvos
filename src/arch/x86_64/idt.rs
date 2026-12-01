@@ -58,11 +58,7 @@ extern "x86-interrupt" fn keyboard_handler(_frame: InterruptStackFrame) {
 
 extern "x86-interrupt" fn serial_handler(_frame: InterruptStackFrame) {
     let b = crate::drivers::serial::read_byte();
-    match b {
-        b'\r' => println!(),
-        0x7f => crate::print!("\x08 \x08"),
-        _ => crate::print!("{}", b as char),
-    }
+    crate::drivers::tty::push_byte(b); // line discipline lo echo + hàng đợi stdin
     unsafe {
         pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Serial as u8);
     }

@@ -80,7 +80,7 @@ pub fn syscall_dispatch5(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -
         11 => sys_munmap(a1, a2),
         12 => with_current_asp(|a| a.brk(a1)).unwrap_or(0) as i64,
         14 => sys_sigprocmask(a3, a4),
-        16 => ENOTTY,
+        16 => sys_ioctl(a1, a2, a3),
         20 => sys_writev(a1, a2, a3),
         39 | 186 => current_id() as i64,
         61 => sys_wait4(a1, a2),
@@ -209,6 +209,12 @@ fn sys_read(fd: u64, buf: u64, len: u64) -> i64 {
     if !user_range_ok(buf, len) {
         return EFAULT;
     }
+    if with_current_fds(|f| f.is_console(fd)) {
+        // stdin: đọc chặn từ TTY (có thể ngủ; user_range_ok đã kiểm tra, trang user vẫn còn map)
+        let data = crate::drivers::tty::read(len as usize);
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), buf as *mut u8, data.len()) };
+        return data.len() as i64;
+    }
     match with_current_fds(|f| f.read_slice(fd, len as usize)) {
         Ok(chunk) => {
             unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), buf as *mut u8, chunk.len()) };
@@ -294,5 +300,69 @@ fn sys_execve(path: u64, argv: u64, envp: u64) -> i64 {
     match r {
         Ok((entry, sp)) => unsafe { crate::arch::x86_64::usermode::enter_usermode(entry, sp) },
         Err(e) => e,
+    }
+}
+
+fn put_u32(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// ioctl cho console: TCGETS/TCSETS*, TIOCGWINSZ, TIOCGPGRP/TIOCSPGRP.
+fn sys_ioctl(fd: u64, req: u64, arg: u64) -> i64 {
+    if !with_current_fds(|f| f.is_console(fd)) {
+        return if with_current_fds(|f| f.exists(fd)) { ENOTTY } else { EBADF };
+    }
+    match req {
+        0x5401 => {
+            // TCGETS: struct termios 36 byte (iflag oflag cflag lflag line cc[19])
+            if !user_range_ok(arg, 36) {
+                return EFAULT;
+            }
+            let (canon, echo) = crate::drivers::tty::modes();
+            let mut t = [0u8; 36];
+            put_u32(&mut t, 0, 0x100); // ICRNL
+            put_u32(&mut t, 4, 0x5); // OPOST | ONLCR
+            put_u32(&mut t, 8, 0xbf); // CS8 | CREAD | B38400
+            let mut l = 0x1 | 0x8000; // ISIG | IEXTEN
+            if canon {
+                l |= 0x2 | 0x10 | 0x20; // ICANON | ECHOE | ECHOK
+            }
+            if echo {
+                l |= 0x8; // ECHO
+            }
+            put_u32(&mut t, 12, l);
+            let cc = [3u8, 0x1c, 0x7f, 0x15, 4, 0, 1]; // INTR QUIT ERASE KILL EOF TIME MIN
+            t[17..17 + cc.len()].copy_from_slice(&cc);
+            unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), arg as *mut u8, 36) };
+            0
+        }
+        0x5402 | 0x5403 | 0x5404 => {
+            // TCSETS / TCSETSW / TCSETSF: chỉ quan tâm ICANON và ECHO
+            if !user_range_ok(arg, 36) {
+                return EFAULT;
+            }
+            let l = unsafe { ((arg + 12) as *const u32).read_unaligned() };
+            crate::drivers::tty::set_modes(l & 0x2 != 0, l & 0x8 != 0);
+            0
+        }
+        0x5413 => {
+            // TIOCGWINSZ: 24 hàng x 80 cột
+            if !user_range_ok(arg, 8) {
+                return EFAULT;
+            }
+            let ws = [24u8, 0, 80, 0, 0, 0, 0, 0];
+            unsafe { core::ptr::copy_nonoverlapping(ws.as_ptr(), arg as *mut u8, 8) };
+            0
+        }
+        0x540f => {
+            // TIOCGPGRP
+            if !user_range_ok(arg, 4) {
+                return EFAULT;
+            }
+            unsafe { (arg as *mut i32).write_unaligned(current_id() as i32) };
+            0
+        }
+        0x5410 => 0, // TIOCSPGRP
+        _ => ENOTTY,
     }
 }

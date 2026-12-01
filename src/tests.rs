@@ -580,3 +580,60 @@ fn process_fork_exec_end_to_end() {
     assert_eq!(wait4(p as i64), Ok((p, 42)));
     assert_eq!(free(), before); // ảnh cũ của con được trả khi exec, không rò frame
 }
+
+// ---- TTY / stdin ----
+#[test_case]
+fn tty_canonical_line_editing() {
+    use crate::drivers::tty;
+    for &b in b"abX" {
+        tty::push_byte(b);
+    }
+    tty::push_byte(0x7f); // xoá X
+    tty::push_byte(b'c');
+    assert_eq!(tty::available(), 0); // chưa Enter: chưa đọc được gì
+    tty::push_byte(b'\r'); // ICRNL
+    assert_eq!(tty::available(), 4);
+    assert_eq!(tty::read(100), b"abc\n".to_vec());
+    // hai dòng liền nhau: mỗi read chỉ trả một dòng
+    for &b in b"x\ny\n" {
+        tty::push_byte(b);
+    }
+    assert_eq!(tty::read(100), b"x\n".to_vec());
+    assert_eq!(tty::read(100), b"y\n".to_vec());
+}
+
+#[test_case]
+fn tty_ctrl_d_gives_eof_once() {
+    use crate::drivers::tty;
+    tty::push_byte(0x04);
+    assert_eq!(tty::read(10), Vec::<u8>::new()); // EOF
+    tty::push_byte(b'k');
+    tty::push_byte(0x04); // giữa dòng: đẩy phần đã gõ, không phải EOF
+    assert_eq!(tty::read(10), b"k".to_vec());
+}
+
+#[test_case]
+fn tty_raw_mode_delivers_immediately() {
+    use crate::drivers::tty;
+    tty::set_modes(false, false);
+    tty::push_byte(b'q');
+    assert_eq!(tty::available(), 1);
+    assert_eq!(tty::read(10), b"q".to_vec());
+    tty::set_modes(true, true);
+    assert_eq!(tty::modes(), (true, true));
+}
+
+#[test_case]
+fn process_reads_stdin_end_to_end() {
+    use crate::kernel::sched::wait4;
+    while wait4(-1).is_ok() {}
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let before = free();
+    for &b in b"ping\r" {
+        crate::drivers::tty::push_byte(b);
+    }
+    crate::drivers::tty::push_byte(0x04); // dòng 2: Ctrl-D = EOF
+    let p = crate::kernel::process::spawn_elf(crate::kernel::process::READLINE_ELF);
+    assert_eq!(wait4(p as i64), Ok((p, 42)));
+    assert_eq!(free(), before);
+}

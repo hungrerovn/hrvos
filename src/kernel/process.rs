@@ -25,6 +25,9 @@ pub static CAT_ELF: &[u8] = &CAT_ALIGNED.0;
 static EXECER_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/execer.elf"));
 pub static EXECER_ELF: &[u8] = &EXECER_ALIGNED.0;
 
+static READLINE_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/readline.elf"));
+pub static READLINE_ELF: &[u8] = &READLINE_ALIGNED.0;
+
 const STACK_VA: u64 = 0x0000_7000_0000_0000;
 const STACK_PAGES: u64 = 4;
 
