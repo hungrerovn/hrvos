@@ -1,5 +1,5 @@
 use crate::arch::x86_64::idt::TICKS;
-use crate::mm::{frame::BumpFrameAllocator, heap::HEAP_START, paging};
+use crate::mm::{heap::HEAP_START, paging};
 use crate::BOOT_INFO;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use bootloader::bootinfo::MemoryRegionType;
@@ -23,21 +23,27 @@ fn timer_ticks_increase() {
 }
 
 // ---- Frame allocator ----
+
 #[test_case]
 fn frame_allocator_gives_aligned_usable_frames() {
+    use ::x86_64::structures::paging::FrameDeallocator;
     let bi = BOOT_INFO.get().unwrap();
-    let mut fa = unsafe { BumpFrameAllocator::init(&bi.memory_map) };
-    let mut prev = 0;
+    let mut g = crate::mm::bitmap::FRAMES.lock();
+    let fa = g.as_mut().unwrap();
+    let mut got = Vec::new();
     for _ in 0..16 {
-        let a = fa.allocate_frame().unwrap().start_address().as_u64();
+        let f = fa.allocate_frame().unwrap();
+        let a = f.start_address().as_u64();
         assert_eq!(a % 4096, 0);
-        assert!(a > prev);
-        prev = a;
         assert!(bi.memory_map.iter().any(|r| {
             r.region_type == MemoryRegionType::Usable
                 && a >= r.range.start_addr()
                 && a < r.range.end_addr()
         }));
+        got.push(f);
+    }
+    for f in got {
+        unsafe { fa.deallocate_frame(f) };
     }
 }
 
