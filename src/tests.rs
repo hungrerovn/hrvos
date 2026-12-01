@@ -142,3 +142,51 @@ fn bitmap_counts_are_consistent() {
     assert_eq!(fa.free_frames(), before);
 }
 
+
+// ---- Scheduler ----
+static LOG: spin::Mutex<Vec<u32>> = spin::Mutex::new(Vec::new());
+
+fn worker_a() {
+    for _ in 0..3 {
+        LOG.lock().push(1);
+        crate::kernel::sched::yield_now();
+    }
+}
+
+fn worker_b() {
+    for _ in 0..3 {
+        LOG.lock().push(2);
+        crate::kernel::sched::yield_now();
+    }
+}
+
+#[test_case]
+fn sched_tasks_interleave() {
+    use crate::kernel::sched::{spawn, yield_now};
+    LOG.lock().clear();
+    spawn(worker_a);
+    spawn(worker_b);
+    for _ in 0..10 {
+        yield_now();
+    }
+    assert_eq!(*LOG.lock(), alloc::vec![1, 2, 1, 2, 1, 2]);
+}
+
+fn noop() {}
+
+#[test_case]
+fn sched_dead_tasks_are_reaped() {
+    use crate::kernel::sched::{spawn, task_count, yield_now};
+    for _ in 0..10 {
+        for _ in 0..4 {
+            spawn(noop);
+        }
+        for _ in 0..6 {
+            yield_now();
+        }
+    }
+    for _ in 0..3 {
+        yield_now();
+    }
+    assert_eq!(task_count(), 1); // chỉ còn kernel_main
+}

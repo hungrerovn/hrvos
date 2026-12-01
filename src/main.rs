@@ -11,6 +11,7 @@ extern crate alloc;
 mod util;
 mod arch;
 mod drivers;
+mod kernel;
 mod mm;
 #[cfg(test)]
 mod testing;
@@ -42,6 +43,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         let fa = guard.as_mut().unwrap();
         mm::heap::init(&mut mapper, fa).expect("heap init failed");
     }
+    kernel::sched::init();
     arch::x86_64::enable_interrupts();
 
     #[cfg(test)]
