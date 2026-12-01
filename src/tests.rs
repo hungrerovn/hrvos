@@ -343,3 +343,41 @@ fn process_exit_frees_everything() {
     assert_eq!(task_count(), 1); // task chết đã bị dọn
     assert_eq!(free(), before); // không rò frame nào
 }
+
+// ---- brk / mmap ----
+#[test_case]
+fn mm_brk_mmap_munmap() {
+    use crate::mm::addrspace::{activate_kernel, AddressSpace};
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let mut a = AddressSpace::new();
+    let start = 0x0000_5000_0000_0000u64;
+    a.set_brk(start);
+    assert_eq!(a.brk(0), start);
+    assert_eq!(a.brk(start + 10000), start + 10000);
+    let m1 = a.mmap_anon(8192).unwrap();
+    let m2 = a.mmap_anon(4096).unwrap();
+    assert!(m2 >= m1 + 8192);
+    unsafe {
+        a.activate();
+        (start as *mut u64).write_volatile(7);
+        ((start + 9992) as *mut u64).write_volatile(8);
+        (m1 as *mut u64).write_volatile(1);
+        ((m1 + 4096) as *mut u64).write_volatile(2);
+        assert_eq!((start as *mut u64).read_volatile(), 7);
+        assert_eq!(((start + 9992) as *mut u64).read_volatile(), 8);
+        assert_eq!(((m1 + 4096) as *mut u64).read_volatile(), 2);
+    }
+    activate_kernel();
+    a.munmap(m1, 8192);
+    let f1 = free();
+    let m3 = a.mmap_anon(8192).unwrap();
+    a.munmap(m3, 8192);
+    assert_eq!(free(), f1); // munmap trả đủ frame
+    assert_eq!(a.brk(start - 1), start + 10000); // ngoài khoảng: giữ nguyên
+}
+
+#[test_case]
+fn syscall_getpid_and_mmap_reject() {
+    assert_eq!(crate::syscall::syscall_dispatch(39, 0, 0, 0), 0); // kernel_main = task 0
+    assert_eq!(crate::syscall::syscall_dispatch(11, 1, 4096, 0), -22); // addr không căn trang
+}

@@ -215,3 +215,18 @@ pub fn tick() {
         yield_now();
     }
 }
+
+pub fn with_current_asp<R>(f: impl FnOnce(&mut AddressSpace) -> R) -> Option<R> {
+    interrupts::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let c = s.current;
+        s.tasks[c].asp.as_mut().map(f)
+    })
+}
+
+pub fn current_id() -> u64 {
+    interrupts::without_interrupts(|| {
+        let s = SCHED.lock();
+        s.tasks[s.current].id
+    })
+}

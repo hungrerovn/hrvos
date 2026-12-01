@@ -10,6 +10,9 @@ use ::x86_64::structures::paging::{
 use ::x86_64::{PhysAddr, VirtAddr};
 
 const USER_END: u64 = 0x0000_8000_0000_0000;
+const MMAP_BASE: u64 = 0x0000_6000_0000_0000;
+const MMAP_MAX: u64 = 32 << 20;
+const BRK_MAX: u64 = 64 << 20;
 static KERNEL_P4: spin::Once<PhysFrame> = spin::Once::new();
 
 fn phys_off() -> u64 {
@@ -80,6 +83,10 @@ fn clone_table(src_phys: u64, level: u8, owned: &mut Vec<PhysFrame>) -> u64 {
 pub struct AddressSpace {
     p4: PhysFrame,
     owned: Vec<PhysFrame>, // mọi frame của không gian này, Drop sẽ trả hết
+    brk_start: u64,
+    brk: u64,
+    brk_mapped: u64,
+    mmap_next: u64,
 }
 
 impl AddressSpace {
@@ -98,7 +105,7 @@ impl AddressSpace {
                 e.set_addr(PhysAddr::new(c), e.flags() | F::USER_ACCESSIBLE);
             }
         }
-        Self { p4: frame, owned }
+        Self { p4: frame, owned, brk_start: 0, brk: 0, brk_mapped: 0, mmap_next: MMAP_BASE }
     }
 
     pub fn p4(&self) -> PhysFrame {
@@ -146,6 +153,60 @@ impl AddressSpace {
             return PhysFrame::containing_address(pa);
         }
         self.map_page(page, flags)
+    }
+
+    pub fn set_brk(&mut self, start: u64) {
+        let s = (start + 0xfff) & !0xfff;
+        self.brk_start = s;
+        self.brk = s;
+        self.brk_mapped = s;
+    }
+
+    /// Như syscall brk của Linux: lỗi thì trả brk hiện tại.
+    pub fn brk(&mut self, req: u64) -> u64 {
+        if req < self.brk_start || req > self.brk_start + BRK_MAX {
+            return self.brk;
+        }
+        let want = (req + 0xfff) & !0xfff;
+        let flags = F::PRESENT | F::WRITABLE | F::USER_ACCESSIBLE;
+        while self.brk_mapped < want {
+            let p = self.brk_mapped;
+            self.map_page(p, flags);
+            self.brk_mapped += 4096;
+        }
+        self.brk = req;
+        req
+    }
+
+    pub fn mmap_anon(&mut self, len: u64) -> Option<u64> {
+        let len = len.checked_add(0xfff)? & !0xfff;
+        if len == 0 || len > MMAP_MAX {
+            return None;
+        }
+        let base = self.mmap_next;
+        self.mmap_next = base + len;
+        let flags = F::PRESENT | F::WRITABLE | F::USER_ACCESSIBLE;
+        for i in 0..len / 4096 {
+            self.map_page(base + i * 4096, flags);
+        }
+        Some(base)
+    }
+
+    /// Chỉ gỡ được trong vùng mmap của chính process này.
+    pub fn munmap(&mut self, addr: u64, len: u64) {
+        let mut m = self.mapper();
+        let end = addr.saturating_add((len + 0xfff) & !0xfff).min(self.mmap_next);
+        let mut va = addr.max(MMAP_BASE);
+        while va < end {
+            if let Ok((frame, flush)) = m.unmap(Page::<Size4KiB>::containing_address(VirtAddr::new(va))) {
+                flush.flush();
+                if let Some(i) = self.owned.iter().position(|f| *f == frame) {
+                    self.owned.swap_remove(i);
+                }
+                with_frames(|fa| unsafe { fa.deallocate_frame(frame) });
+            }
+            va += 4096;
+        }
     }
 
     pub unsafe fn activate(&self) {

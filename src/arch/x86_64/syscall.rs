@@ -27,11 +27,13 @@ syscall_entry:
     push r9
     push r10
     sub rsp, 8
+    mov r9, r8
+    mov r8, r10
     mov rcx, rdx
     mov rdx, rsi
     mov rsi, rdi
     mov rdi, rax
-    call syscall_dispatch
+    call syscall_dispatch5
     add rsp, 8
     pop r10
     pop r9

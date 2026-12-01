@@ -10,6 +10,7 @@ pub struct LoadInfo {
     pub phdr: u64,
     pub phent: u64,
     pub phnum: u64,
+    pub brk: u64,
 }
 
 pub fn load(asp: &mut AddressSpace, bytes: &[u8]) -> Result<u64, &'static str> {
@@ -30,6 +31,7 @@ pub fn load_ex(asp: &mut AddressSpace, bytes: &[u8]) -> Result<LoadInfo, &'stati
     };
     let flags = F::PRESENT | F::WRITABLE | F::USER_ACCESSIBLE;
     let mut phdr_va = None;
+    let mut max_end = 0u64;
 
     for ph in elf.program_iter() {
         if !matches!(ph.get_type(), Ok(Type::Load)) {
@@ -45,6 +47,7 @@ pub fn load_ex(asp: &mut AddressSpace, bytes: &[u8]) -> Result<LoadInfo, &'stati
         if fend as usize > bytes.len() {
             return Err("segment vuot file");
         }
+        max_end = max_end.max(end);
         if phdr_va.is_none() {
             phdr_va = Some(vaddr.wrapping_add(elf.header.pt2.ph_offset()).wrapping_sub(foff));
         }
@@ -66,6 +69,7 @@ pub fn load_ex(asp: &mut AddressSpace, bytes: &[u8]) -> Result<LoadInfo, &'stati
         }
     }
     Ok(LoadInfo {
+        brk: max_end,
         entry: elf.header.pt2.entry_point() + bias,
         phdr: phdr_va.ok_or("khong co PT_LOAD")?,
         phent: elf.header.pt2.ph_entry_size() as u64,
