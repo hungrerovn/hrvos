@@ -460,3 +460,14 @@ fn addrspace_fork_copies_and_isolates() {
     drop(b);
     assert_eq!(free(), before); // drop con trả đủ frame
 }
+
+#[test_case]
+fn process_fork_wait_end_to_end() {
+    use crate::kernel::sched::wait4;
+    while wait4(-1).is_ok() {}
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let before = free();
+    let p = crate::kernel::process::spawn_elf(crate::kernel::process::FORK_ELF);
+    assert_eq!(wait4(p as i64), Ok((p, 42))); // 42 = cha tự kiểm tra x, pid, exit code con
+    assert_eq!(free(), before); // cha và con đều dọn sạch frame
+}

@@ -26,15 +26,51 @@ syscall_entry:
     push r8
     push r9
     push r10
-    sub rsp, 8
+    push rbx                # callee-saved: con sau fork phải thấy đúng giá trị của cha
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r11, rsp            # r11 = con trỏ frame (15 từ, r15 ở thấp nhất)
+    push r11                # tham số thứ 7 (stack vẫn căn 16 byte)
     mov r9, r8
     mov r8, r10
     mov rcx, rdx
     mov rdx, rsi
     mov rsi, rdi
     mov rdi, rax
-    call syscall_dispatch5
+    call syscall_dispatch7
     add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    pop rdi
+    pop r11
+    pop rcx
+    pop rsp
+    sysretq
+
+    # return_to_user(frame: *const u64) -> !   (rdi = frame, 15 từ như trên)
+    .global return_to_user
+return_to_user:
+    cli                     # đổi sang stack user khi còn ring 0: không được để ngắt chen vào
+    mov rsp, rdi
+    xor eax, eax            # fork trả 0 cho con
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     pop r10
     pop r9
     pop r8
@@ -50,6 +86,7 @@ syscall_entry:
 
 extern "C" {
     fn syscall_entry();
+    pub fn return_to_user(frame: *const u64) -> !;
 }
 
 pub fn init() {

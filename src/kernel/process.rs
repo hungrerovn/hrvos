@@ -15,12 +15,15 @@ pub static PRINTF_ELF: &[u8] = &PRINTF_ALIGNED.0;
 static MEM_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/mem.elf"));
 pub static MEM_ELF: &[u8] = &MEM_ALIGNED.0;
 
+static FORK_ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!("../../userland/fork.elf"));
+pub static FORK_ELF: &[u8] = &FORK_ALIGNED.0;
+
 const STACK_VA: u64 = 0x0000_7000_0000_0000;
 const STACK_PAGES: u64 = 4;
 
 /// Tạo process mới (1 task kernel riêng, sẽ nhảy vào ring 3).
-pub fn spawn_elf(elf: &'static [u8]) {
-    sched::spawn(move || run_elf(elf));
+pub fn spawn_elf(elf: &'static [u8]) -> u64 {
+    sched::spawn(move || run_elf(elf))
 }
 
 fn run_elf(elf: &'static [u8]) -> ! {

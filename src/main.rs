@@ -68,7 +68,7 @@ fn kernel_demo() {
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
     let before = mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
-    kernel::process::spawn_elf(kernel::process::MEM_ELF);
+    kernel::process::spawn_elf(kernel::process::FORK_ELF);
     kernel::sched::set_preempt(true);
     while kernel::sched::task_count() > 1 {
         kernel::sched::yield_now();

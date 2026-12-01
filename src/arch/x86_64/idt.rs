@@ -76,6 +76,14 @@ extern "x86-interrupt" fn page_fault_handler(
     println!("EXCEPTION: PAGE FAULT");
     println!("  address: {:?}", addr);
     println!("  error:   {:?}", code);
+    println!("  fs_base: {:?}", ::x86_64::registers::model_specific::FsBase::read());
+    {
+        let sp = frame.stack_pointer.as_u64();
+        if crate::mm::addrspace::user_range_ok(sp, 16) {
+            let w = unsafe { core::slice::from_raw_parts(sp as *const u64, 2) };
+            println!("  ret_addr: {:#x} next: {:#x}", w[0], w[1]);
+        }
+    }
     println!("{:#?}", frame);
     super::hlt_loop();
 }
