@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![feature(abi_x86_interrupt)]
 
 #[macro_use]
 mod lib;
@@ -12,6 +13,15 @@ use core::panic::PanicInfo;
 pub extern "C" fn _start() -> ! {
     drivers::serial::init();
     println!("Hello HrvOS!");
+    arch::x86_64::init();
+
+    // test 1: breakpoint, phải in "EXCEPTION: BREAKPOINT" rồi chạy tiếp
+    ::x86_64::instructions::interrupts::int3();
+    println!("Sau int3 van song!");
+
+    // test 2 (bỏ comment để thử double fault):
+    // unsafe { *(0xdeadbeef as *mut u8) = 42; }
+
     arch::x86_64::hlt_loop()
 }
 
