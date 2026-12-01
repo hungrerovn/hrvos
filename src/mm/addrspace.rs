@@ -1,7 +1,7 @@
 use super::bitmap::FRAMES;
 use ::x86_64::registers::control::{Cr3, Cr3Flags};
 use ::x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags as F, PhysFrame,
+    FrameAllocator, Mapper, OffsetPageTable, Translate, Page, PageTable, PageTableFlags as F, PhysFrame,
     Size4KiB,
 };
 use ::x86_64::VirtAddr;
@@ -60,6 +60,15 @@ impl AddressSpace {
                 .flush();
         }
         frame
+    }
+
+    /// Frame của trang chứa `va`; chưa map thì map mới (đã xoá về 0).
+    pub fn frame_for(&mut self, va: u64, flags: F) -> PhysFrame {
+        let page = va & !0xfff;
+        if let Some(pa) = self.mapper().translate_addr(VirtAddr::new(page)) {
+            return PhysFrame::containing_address(pa);
+        }
+        self.map_page(page, flags)
     }
 
     pub unsafe fn activate(&self) {

@@ -11,6 +11,7 @@ extern crate alloc;
 mod util;
 mod arch;
 mod drivers;
+mod exec;
 mod kernel;
 mod mm;
 mod syscall;
@@ -66,7 +67,7 @@ fn kernel_demo() {
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
-    kernel::process::run_user(USER_PROG);
+    kernel::process::run_elf(kernel::process::HELLO_ELF);
 }
 
 #[cfg(not(test))]

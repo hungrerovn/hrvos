@@ -265,3 +265,14 @@ fn addrspace_isolated_and_switchable() {
     let m = unsafe { paging::init(VirtAddr::new(bi.physical_memory_offset)) };
     assert!(m.translate_addr(VirtAddr::new(va)).is_none());
 }
+
+// ---- ELF loader ----
+#[test_case]
+fn elf_loads_and_rejects_garbage() {
+    use crate::mm::addrspace::AddressSpace;
+    let mut a = AddressSpace::new();
+    let entry = crate::exec::load(&mut a, crate::kernel::process::HELLO_ELF).unwrap();
+    assert!(entry >= 0x5555_0000_0000 && entry < 0x5556_0000_0000);
+    assert!(crate::exec::load(&mut a, &[1, 2, 3, 4]).is_err());
+    assert!(crate::exec::load(&mut a, &crate::kernel::process::HELLO_ELF[..60]).is_err());
+}
