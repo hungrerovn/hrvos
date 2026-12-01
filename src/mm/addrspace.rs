@@ -1,0 +1,68 @@
+use super::bitmap::FRAMES;
+use ::x86_64::registers::control::{Cr3, Cr3Flags};
+use ::x86_64::structures::paging::{
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags as F, PhysFrame,
+    Size4KiB,
+};
+use ::x86_64::VirtAddr;
+
+static KERNEL_P4: spin::Once<PhysFrame> = spin::Once::new();
+
+fn phys_off() -> u64 {
+    crate::BOOT_INFO.get().unwrap().physical_memory_offset
+}
+
+/// Gọi 1 lần lúc boot, TRƯỚC khi có process: nhớ P4 của kernel.
+pub fn init() {
+    KERNEL_P4.call_once(|| Cr3::read().0);
+}
+
+pub fn activate_kernel() {
+    unsafe { Cr3::write(*KERNEL_P4.get().unwrap(), Cr3Flags::empty()) };
+}
+
+pub struct AddressSpace {
+    p4: PhysFrame,
+}
+
+impl AddressSpace {
+    pub fn new() -> Self {
+        let off = phys_off();
+        let frame = FRAMES.lock().as_mut().unwrap().allocate_frame().expect("het frame");
+        unsafe {
+            let new = (off + frame.start_address().as_u64()) as *mut PageTable;
+            let kp4 = KERNEL_P4.get().unwrap();
+            let old = (off + kp4.start_address().as_u64()) as *const PageTable;
+            core::ptr::copy_nonoverlapping(old, new, 1);
+        }
+        Self { p4: frame }
+    }
+
+    fn mapper(&self) -> OffsetPageTable<'static> {
+        let off = phys_off();
+        unsafe {
+            let t = &mut *((off + self.p4.start_address().as_u64()) as *mut PageTable);
+            OffsetPageTable::new(t, VirtAddr::new(off))
+        }
+    }
+
+    /// Cấp 1 frame (đã xoá về 0) và map vào `va` của không gian này.
+    pub fn map_page(&mut self, va: u64, flags: F) -> PhysFrame {
+        let mut g = FRAMES.lock();
+        let fa = g.as_mut().unwrap();
+        let frame = fa.allocate_frame().expect("het frame");
+        unsafe {
+            let p = (phys_off() + frame.start_address().as_u64()) as *mut u8;
+            core::ptr::write_bytes(p, 0, 4096);
+            self.mapper()
+                .map_to(Page::<Size4KiB>::containing_address(VirtAddr::new(va)), frame, flags, fa)
+                .expect("map_to loi")
+                .flush();
+        }
+        frame
+    }
+
+    pub unsafe fn activate(&self) {
+        Cr3::write(self.p4, Cr3Flags::empty());
+    }
+}

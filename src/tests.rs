@@ -237,3 +237,31 @@ fn syscall_write_validates_args() {
     assert_eq!(crate::syscall::syscall_dispatch(1, 9, 0, 0), -9); // fd sai
     assert_eq!(crate::syscall::syscall_dispatch(1, 1, 0xffff_8000_0000_0000, 8), -14); // con trỏ kernel
 }
+
+// ---- Address space ----
+#[test_case]
+fn addrspace_isolated_and_switchable() {
+    use crate::mm::addrspace::{activate_kernel, AddressSpace};
+    use ::x86_64::structures::paging::PageTableFlags as F;
+    let va = 0x0000_5555_0000_0000u64;
+    let p = va as *mut u64;
+    let mut a = AddressSpace::new();
+    let mut b = AddressSpace::new();
+    a.map_page(va, F::PRESENT | F::WRITABLE);
+    b.map_page(va, F::PRESENT | F::WRITABLE);
+    unsafe {
+        a.activate();
+        p.write_volatile(111);
+        b.activate();
+        p.write_volatile(222);
+        a.activate();
+        assert_eq!(p.read_volatile(), 111);
+        b.activate();
+        assert_eq!(p.read_volatile(), 222);
+    }
+    activate_kernel();
+    // kernel không thấy trang của process
+    let bi = BOOT_INFO.get().unwrap();
+    let m = unsafe { paging::init(VirtAddr::new(bi.physical_memory_offset)) };
+    assert!(m.translate_addr(VirtAddr::new(va)).is_none());
+}

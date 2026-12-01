@@ -45,6 +45,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         let fa = guard.as_mut().unwrap();
         mm::heap::init(&mut mapper, fa).expect("heap init failed");
     }
+    mm::addrspace::init();
     kernel::sched::init();
     arch::x86_64::enable_interrupts();
 
@@ -65,10 +66,11 @@ fn kernel_demo() {
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
-    user_demo();
+    kernel::process::run_user(USER_PROG);
 }
 
 #[cfg(not(test))]
+#[allow(dead_code)]
 fn user_demo() {
     use ::x86_64::structures::paging::{FrameAllocator, Mapper, Page, PageTableFlags as F};
     let off = BOOT_INFO.get().unwrap().physical_memory_offset;

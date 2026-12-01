@@ -32,6 +32,7 @@ fn sys_write(fd: u64, buf: u64, len: u64) -> i64 {
 
 fn sys_exit(code: u64) -> i64 {
     println!("[process exit, code={}]", code);
+    crate::mm::addrspace::activate_kernel();
     crate::arch::x86_64::enable_interrupts();
     crate::arch::x86_64::hlt_loop()
 }
