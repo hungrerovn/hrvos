@@ -418,3 +418,45 @@ fn sched_nested_wait() {
     });
     assert_eq!(wait4(mid as i64), Ok((mid, 15)));
 }
+
+// ---- fork address space ----
+#[test_case]
+fn addrspace_fork_copies_and_isolates() {
+    use crate::mm::addrspace::{activate_kernel, AddressSpace};
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let start = 0x0000_5000_0000_0000u64;
+    let mut a = AddressSpace::new();
+    a.set_brk(start);
+    a.brk(start + 8192);
+    let m = a.mmap_anon(4096).unwrap();
+    unsafe {
+        a.activate();
+        (start as *mut u64).write_volatile(111);
+        ((start + 4096) as *mut u64).write_volatile(222);
+        (m as *mut u64).write_volatile(333);
+    }
+    activate_kernel();
+
+    let before = free();
+    let b = a.fork();
+    assert!(free() < before); // con tốn frame thật
+    unsafe {
+        b.activate();
+        // con thấy đúng dữ liệu của cha
+        assert_eq!((start as *mut u64).read_volatile(), 111);
+        assert_eq!(((start + 4096) as *mut u64).read_volatile(), 222);
+        assert_eq!((m as *mut u64).read_volatile(), 333);
+        // con sửa, cha không bị ảnh hưởng
+        (start as *mut u64).write_volatile(999);
+        a.activate();
+        assert_eq!((start as *mut u64).read_volatile(), 111);
+        // cha sửa, con không bị ảnh hưởng
+        (m as *mut u64).write_volatile(444);
+        b.activate();
+        assert_eq!((start as *mut u64).read_volatile(), 999);
+        assert_eq!((m as *mut u64).read_volatile(), 333);
+    }
+    activate_kernel();
+    drop(b);
+    assert_eq!(free(), before); // drop con trả đủ frame
+}

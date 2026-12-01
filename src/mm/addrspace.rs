@@ -87,6 +87,7 @@ pub struct AddressSpace {
     brk: u64,
     brk_mapped: u64,
     mmap_next: u64,
+    pages: Vec<(u64, PhysFrame, F)>, // mọi trang user đã map
 }
 
 impl AddressSpace {
@@ -105,7 +106,7 @@ impl AddressSpace {
                 e.set_addr(PhysAddr::new(c), e.flags() | F::USER_ACCESSIBLE);
             }
         }
-        Self { p4: frame, owned, brk_start: 0, brk: 0, brk_mapped: 0, mmap_next: MMAP_BASE }
+        Self { p4: frame, owned, brk_start: 0, brk: 0, brk_mapped: 0, mmap_next: MMAP_BASE, pages: Vec::new() }
     }
 
     pub fn p4(&self) -> PhysFrame {
@@ -122,6 +123,34 @@ impl AddressSpace {
 
     /// Cấp 1 frame (xoá về 0) và map vào `va`.
     pub fn map_page(&mut self, va: u64, flags: F) -> PhysFrame {
+        let f = self.map_page_raw(va, flags);
+        self.pages.push((va & !0xfff, f, flags));
+        f
+    }
+
+    /// Nhân đôi không gian địa chỉ: copy thật từng trang user.
+    #[allow(dead_code)]
+    pub fn fork(&self) -> AddressSpace {
+        let off = phys_off();
+        let mut child = AddressSpace::new();
+        child.brk_start = self.brk_start;
+        child.brk = self.brk;
+        child.brk_mapped = self.brk_mapped;
+        child.mmap_next = self.mmap_next;
+        for &(va, src, flags) in self.pages.iter() {
+            let dst = child.map_page(va, flags);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (off + src.start_address().as_u64()) as *const u8,
+                    (off + dst.start_address().as_u64()) as *mut u8,
+                    4096,
+                );
+            }
+        }
+        child
+    }
+
+    fn map_page_raw(&mut self, va: u64, flags: F) -> PhysFrame {
         let off = phys_off();
         let mut m = self.mapper();
         let owned = &mut self.owned;
@@ -200,6 +229,7 @@ impl AddressSpace {
         while va < end {
             if let Ok((frame, flush)) = m.unmap(Page::<Size4KiB>::containing_address(VirtAddr::new(va))) {
                 flush.flush();
+                self.pages.retain(|p| p.0 != va);
                 if let Some(i) = self.owned.iter().position(|f| *f == frame) {
                     self.owned.swap_remove(i);
                 }
