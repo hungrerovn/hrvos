@@ -10,6 +10,7 @@ lazy_static! {
     static ref IDT: InterruptDescriptorTable = {
         let mut idt = InterruptDescriptorTable::new();
         idt.breakpoint.set_handler_fn(breakpoint_handler);
+        idt.page_fault.set_handler_fn(page_fault_handler);
         unsafe {
             idt.double_fault
                 .set_handler_fn(double_fault_handler)
@@ -60,4 +61,16 @@ extern "x86-interrupt" fn serial_handler(_frame: InterruptStackFrame) {
     unsafe {
         pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Serial as u8);
     }
+}
+
+extern "x86-interrupt" fn page_fault_handler(
+    frame: InterruptStackFrame,
+    code: ::x86_64::structures::idt::PageFaultErrorCode,
+) {
+    let addr = ::x86_64::registers::control::Cr2::read();
+    println!("EXCEPTION: PAGE FAULT");
+    println!("  address: {:?}", addr);
+    println!("  error:   {:?}", code);
+    println!("{:#?}", frame);
+    super::hlt_loop();
 }
