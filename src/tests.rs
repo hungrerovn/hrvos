@@ -1,0 +1,92 @@
+use crate::arch::x86_64::idt::TICKS;
+use crate::mm::{frame::BumpFrameAllocator, heap::HEAP_START, paging};
+use crate::BOOT_INFO;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use bootloader::bootinfo::MemoryRegionType;
+use core::sync::atomic::Ordering;
+use ::x86_64::structures::paging::{FrameAllocator, Translate};
+use ::x86_64::VirtAddr;
+
+// ---- GDT / IDT ----
+#[test_case]
+fn breakpoint_exception_returns() {
+    ::x86_64::instructions::interrupts::int3();
+}
+
+// ---- PIC / timer ----
+#[test_case]
+fn timer_ticks_increase() {
+    let t0 = TICKS.load(Ordering::Relaxed);
+    while TICKS.load(Ordering::Relaxed) < t0 + 3 {
+        unsafe { core::arch::asm!("hlt") }
+    }
+}
+
+// ---- Frame allocator ----
+#[test_case]
+fn frame_allocator_gives_aligned_usable_frames() {
+    let bi = BOOT_INFO.get().unwrap();
+    let mut fa = unsafe { BumpFrameAllocator::init(&bi.memory_map) };
+    let mut prev = 0;
+    for _ in 0..16 {
+        let a = fa.allocate_frame().unwrap().start_address().as_u64();
+        assert_eq!(a % 4096, 0);
+        assert!(a > prev);
+        prev = a;
+        assert!(bi.memory_map.iter().any(|r| {
+            r.region_type == MemoryRegionType::Usable
+                && a >= r.range.start_addr()
+                && a < r.range.end_addr()
+        }));
+    }
+}
+
+// ---- Paging ----
+#[test_case]
+fn heap_is_mapped_and_garbage_is_not() {
+    let bi = BOOT_INFO.get().unwrap();
+    let mapper = unsafe { paging::init(VirtAddr::new(bi.physical_memory_offset)) };
+    assert!(mapper.translate_addr(VirtAddr::new(HEAP_START as u64)).is_some());
+    assert!(mapper.translate_addr(VirtAddr::new(0xdead_beef_000)).is_none());
+}
+
+// ---- Heap ----
+#[test_case]
+fn heap_box() {
+    let b = Box::new(41);
+    assert_eq!(*b + 1, 42);
+}
+
+#[test_case]
+fn heap_vec() {
+    let mut v = Vec::new();
+    for i in 0..1000 {
+        v.push(i);
+    }
+    assert_eq!(v.iter().sum::<i32>(), 499500);
+}
+
+#[test_case]
+fn heap_string() {
+    let mut s = String::from("Hello");
+    s.push_str(" HrvOS");
+    assert_eq!(s, "Hello HrvOS");
+}
+
+#[test_case]
+fn heap_memory_is_reused_after_free() {
+    // heap chỉ 1 MiB: nếu free hỏng thì vòng lặp này sẽ hết bộ nhớ
+    for i in 0..10_000u64 {
+        let b = Box::new([i; 16]);
+        assert_eq!(b[0], i);
+    }
+}
+
+#[test_case]
+fn heap_long_lived_data_survives_churn() {
+    let long = Box::new(1234u64);
+    for i in 0..1000u64 {
+        let _tmp = Box::new(i);
+    }
+    assert_eq!(*long, 1234);
+}
