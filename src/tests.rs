@@ -284,3 +284,62 @@ fn elf_musl_static_loads_at_low_addr() {
     assert!(i.entry >= 0x400000 && i.entry < 0x500000);
     assert!(i.phdr >= 0x400000 && i.phnum > 0 && i.phent == 56);
 }
+
+// ---- Nợ kỹ thuật ----
+use core::sync::atomic::AtomicU32;
+
+#[test_case]
+fn syscall_write_rejects_unmapped_user_ptr() {
+    // nửa user hợp lệ về số học nhưng chưa map trang nào
+    assert_eq!(crate::syscall::syscall_dispatch(1, 1, 0x1234_0000, 8), -14);
+}
+
+fn set_xmm0(v: u32) {
+    unsafe { core::arch::asm!(".byte 0x66,0x0f,0x6e,0xc0", in("eax") v) } // movd xmm0, eax
+}
+fn get_xmm0() -> u32 {
+    let r: u32;
+    unsafe { core::arch::asm!(".byte 0x66,0x0f,0x7e,0xc0", out("eax") r) } // movd eax, xmm0
+    r
+}
+
+static FPU_BAD: AtomicU32 = AtomicU32::new(0);
+static FPU_DONE: AtomicU32 = AtomicU32::new(0);
+
+fn fpu_worker(v: u32) {
+    set_xmm0(v);
+    for _ in 0..5 {
+        crate::kernel::sched::yield_now();
+        if get_xmm0() != v {
+            FPU_BAD.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    FPU_DONE.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test_case]
+fn sched_fpu_state_is_per_task() {
+    use crate::kernel::sched::{spawn, yield_now};
+    spawn(|| fpu_worker(0x1111));
+    spawn(|| fpu_worker(0x2222));
+    set_xmm0(0x3333);
+    for _ in 0..20 {
+        yield_now();
+        assert_eq!(get_xmm0(), 0x3333);
+    }
+    assert_eq!(FPU_DONE.load(Ordering::SeqCst), 2);
+    assert_eq!(FPU_BAD.load(Ordering::SeqCst), 0);
+}
+
+#[test_case]
+fn process_exit_frees_everything() {
+    use crate::kernel::sched::{task_count, yield_now};
+    let free = || crate::mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    let before = free();
+    crate::kernel::process::spawn_elf(crate::kernel::process::HELLO_ELF);
+    for _ in 0..10 {
+        yield_now();
+    }
+    assert_eq!(task_count(), 1); // task chết đã bị dọn
+    assert_eq!(free(), before); // không rò frame nào
+}

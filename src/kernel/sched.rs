@@ -1,10 +1,36 @@
 #![allow(dead_code)]
+
 use crate::arch::x86_64::context::switch_context;
+use crate::arch::x86_64::{gdt, syscall as sysarch};
+use crate::mm::addrspace::{self, AddressSpace};
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 use ::x86_64::instructions::interrupts;
 
-const STACK_SIZE: usize = 16 * 1024;
+const STACK_SIZE: usize = 32 * 1024;
+
+#[repr(C, align(16))]
+struct FxArea([u8; 512]);
+
+impl FxArea {
+    fn new() -> Box<Self> {
+        let mut a = Box::new(FxArea([0; 512]));
+        a.0[0] = 0x7f; // FCW = 0x037F
+        a.0[1] = 0x03;
+        a.0[24] = 0x80; // MXCSR = 0x1F80
+        a.0[25] = 0x1f;
+        a
+    }
+}
+
+// fxsave [rax] / fxrstor [rax] viết bằng byte, tránh phụ thuộc cờ feature của assembler
+unsafe fn fxsave(p: *mut FxArea) {
+    core::arch::asm!(".byte 0x0f,0xae,0x00", in("rax") p, options(nostack));
+}
+unsafe fn fxrstor(p: *const FxArea) {
+    core::arch::asm!(".byte 0x0f,0xae,0x08", in("rax") p, options(nostack));
+}
 
 #[derive(PartialEq, Clone, Copy)]
 enum State {
@@ -16,8 +42,16 @@ struct Task {
     id: u64,
     rsp: usize,
     state: State,
-    entry: Option<fn()>,
-    _stack: Option<Box<[u8]>>, // task 0 (kernel_main) dùng stack của bootloader
+    entry: Option<Box<dyn FnOnce() + Send>>,
+    stack: Option<Box<[u8]>>, // task 0 (kernel_main) dùng stack của bootloader
+    asp: Option<AddressSpace>,
+    fpu: Box<FxArea>,
+}
+
+impl Task {
+    fn kstack_top(&self) -> Option<u64> {
+        self.stack.as_ref().map(|s| ((s.as_ptr() as usize + s.len()) & !15) as u64)
+    }
 }
 
 struct Scheduler {
@@ -29,21 +63,36 @@ struct Scheduler {
 static SCHED: Mutex<Scheduler> = Mutex::new(Scheduler { tasks: Vec::new(), current: 0, next_id: 0 });
 
 impl Scheduler {
-    fn reap(&mut self) {
+    /// Chuyển task chết (trừ task đang chạy) vào `grave` để drop SAU khi nhả lock.
+    fn reap(&mut self, grave: &mut Vec<Box<Task>>) {
         let cur_id = self.tasks[self.current].id;
-        self.tasks.retain(|t| t.state != State::Dead || t.id == cur_id);
+        let mut i = 0;
+        while i < self.tasks.len() {
+            if self.tasks[i].state == State::Dead && self.tasks[i].id != cur_id {
+                grave.push(self.tasks.remove(i));
+            } else {
+                i += 1;
+            }
+        }
         self.current = self.tasks.iter().position(|t| t.id == cur_id).unwrap();
     }
 }
 
-/// Gọi sau khi heap sẵn sàng: biến kernel_main thành task 0.
 pub fn init() {
     let mut s = SCHED.lock();
-    s.tasks.push(Box::new(Task { id: 0, rsp: 0, state: State::Ready, entry: None, _stack: None }));
+    s.tasks.push(Box::new(Task {
+        id: 0,
+        rsp: 0,
+        state: State::Ready,
+        entry: None,
+        stack: None,
+        asp: None,
+        fpu: FxArea::new(),
+    }));
     s.next_id = 1;
 }
 
-pub fn spawn(entry: fn()) {
+pub fn spawn<F: FnOnce() + Send + 'static>(f: F) {
     let stack = vec![0u8; STACK_SIZE].into_boxed_slice();
     let top = (stack.as_ptr() as usize + STACK_SIZE) & !15;
     let sp = top - 8 * 8;
@@ -52,22 +101,43 @@ pub fn spawn(entry: fn()) {
         for i in 0..6 {
             p.add(i).write(0); // r15 r14 r13 r12 rbx rbp
         }
-        p.add(6).write(task_trampoline as *const () as usize); // địa chỉ `ret` nhảy tới
-        p.add(7).write(0); // return address giả của trampoline
+        p.add(6).write(task_trampoline as *const () as usize);
+        p.add(7).write(0);
     }
+    let mut task = Box::new(Task {
+        id: 0,
+        rsp: sp,
+        state: State::Ready,
+        entry: Some(Box::new(f)),
+        stack: Some(stack),
+        asp: None,
+        fpu: FxArea::new(),
+    });
     interrupts::without_interrupts(|| {
         let mut s = SCHED.lock();
-        let id = s.next_id;
+        task.id = s.next_id;
         s.next_id += 1;
-        s.tasks.push(Box::new(Task { id, rsp: sp, state: State::Ready, entry: Some(entry), _stack: Some(stack) }));
+        s.tasks.push(task);
+    });
+}
+
+/// Gắn address space cho task hiện tại và kích hoạt nó.
+pub fn attach_address_space(asp: AddressSpace) {
+    interrupts::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let c = s.current;
+        s.tasks[c].asp = Some(asp);
+        let p4 = s.tasks[c].asp.as_ref().unwrap().p4();
+        addrspace::activate_p4(p4);
     });
 }
 
 pub fn yield_now() {
     interrupts::without_interrupts(|| {
-        let (old, new) = {
+        let mut grave = Vec::new();
+        let sw = {
             let mut s = SCHED.lock();
-            s.reap();
+            s.reap(&mut grave);
             let n = s.tasks.len();
             let cur = s.current;
             let next = (1..=n)
@@ -75,28 +145,50 @@ pub fn yield_now() {
                 .find(|&i| s.tasks[i].state == State::Ready)
                 .expect("khong con task nao");
             if next == cur {
-                return;
+                None
+            } else {
+                s.current = next;
+                let old = &mut s.tasks[cur].rsp as *mut usize;
+                let fpu = &mut *s.tasks[cur].fpu as *mut FxArea;
+                let new = s.tasks[next].rsp;
+                let cr3 = s.tasks[next].asp.as_ref().map(|a| a.p4());
+                let kst = s.tasks[next].kstack_top();
+                Some((old, new, fpu, cr3, kst))
             }
-            s.current = next;
-            let old = &mut s.tasks[cur].rsp as *mut usize;
-            let new = s.tasks[next].rsp;
-            (old, new)
-        }; // lock được nhả TRƯỚC khi switch
-        unsafe { switch_context(old, new) };
+        }; // nhả SCHED trước khi switch
+        drop(grave); // giải phóng stack + frame của task chết
+
+        if let Some((old, new, fpu, cr3, kst)) = sw {
+            unsafe {
+                fxsave(fpu);
+                match cr3 {
+                    Some(p4) => addrspace::activate_p4(p4),
+                    None => addrspace::activate_kernel(),
+                }
+                if let Some(t) = kst {
+                    gdt::set_kernel_stack(t);
+                    sysarch::set_kernel_stack(t as usize);
+                }
+                switch_context(old, new);
+                fxrstor(fpu); // quay lại đây khi task này được chạy tiếp
+            }
+        }
     });
 }
 
 extern "C" fn task_trampoline() -> ! {
-    let entry = {
-        let s = SCHED.lock();
-        s.tasks[s.current].entry.unwrap()
-    };
-    interrupts::enable(); // task mới bắt đầu giữa without_interrupts nên ngắt đang tắt
+    let entry = interrupts::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let c = s.current;
+        unsafe { fxrstor(&*s.tasks[c].fpu as *const FxArea) };
+        s.tasks[c].entry.take().unwrap()
+    });
+    interrupts::enable();
     entry();
     exit()
 }
 
-fn exit() -> ! {
+pub fn exit() -> ! {
     interrupts::without_interrupts(|| {
         let mut s = SCHED.lock();
         let c = s.current;
@@ -111,15 +203,15 @@ pub fn task_count() -> usize {
     interrupts::without_interrupts(|| SCHED.lock().tasks.len())
 }
 
-static PREEMPT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static PREEMPT: AtomicBool = AtomicBool::new(false);
 
 pub fn set_preempt(on: bool) {
-    PREEMPT.store(on, core::sync::atomic::Ordering::SeqCst);
+    PREEMPT.store(on, Ordering::SeqCst);
 }
 
 /// Gọi từ timer handler, SAU khi đã gửi EOI.
 pub fn tick() {
-    if PREEMPT.load(core::sync::atomic::Ordering::Relaxed) {
+    if PREEMPT.load(Ordering::Relaxed) {
         yield_now();
     }
 }

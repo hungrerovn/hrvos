@@ -67,7 +67,15 @@ fn kernel_demo() {
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
-    kernel::process::run_elf(kernel::process::PRINTF_ELF);
+    let before = mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    kernel::process::spawn_elf(kernel::process::PRINTF_ELF);
+    kernel::sched::set_preempt(true);
+    while kernel::sched::task_count() > 1 {
+        kernel::sched::yield_now();
+    }
+    kernel::sched::set_preempt(false);
+    let after = mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    println!("Process da thoat. Free frames: truoc={} sau={}", before, after);
 }
 
 #[cfg(not(test))]

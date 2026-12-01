@@ -60,3 +60,8 @@ pub fn init() {
         SFMask::write(RFlags::INTERRUPT_FLAG | RFlags::DIRECTION_FLAG);
     }
 }
+
+/// Stack kernel dùng khi vào syscall (mỗi task một cái, scheduler đặt lúc chuyển task).
+pub fn set_kernel_stack(top: usize) {
+    unsafe { KERNEL_RSP = top };
+}
