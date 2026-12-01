@@ -34,7 +34,10 @@ extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, _code
     panic!("EXCEPTION: DOUBLE FAULT\n{:#?}", frame);
 }
 
-extern "x86-interrupt" fn timer_handler(_frame: InterruptStackFrame) {
+extern "x86-interrupt" fn timer_handler(frame: InterruptStackFrame) {
+    if frame.code_segment & 3 == 3 && TICKS.load(Ordering::Relaxed) % 18 == 0 {
+        crate::println!("[timer ngat tu RING 3, cs={:#x}]", frame.code_segment);
+    }
     TICKS.fetch_add(1, Ordering::Relaxed);
     unsafe {
         pic::PICS.lock().notify_end_of_interrupt(pic::Irq::Timer as u8);

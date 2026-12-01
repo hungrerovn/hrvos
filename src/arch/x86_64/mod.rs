@@ -2,6 +2,7 @@ pub mod context;
 pub mod gdt;
 pub mod idt;
 pub mod pic;
+pub mod usermode;
 
 pub fn init() {
     gdt::init();

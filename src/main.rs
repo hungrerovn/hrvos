@@ -48,13 +48,11 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     arch::x86_64::enable_interrupts();
 
     #[cfg(test)]
-    {
-        test_main();
-        arch::x86_64::hlt_loop();
-    }
+    test_main();
 
     #[cfg(not(test))]
     kernel_demo();
+
     arch::x86_64::hlt_loop()
 }
 
@@ -66,8 +64,33 @@ fn kernel_demo() {
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
-    demo();
+    user_demo();
+}
 
+#[cfg(not(test))]
+fn user_demo() {
+    use ::x86_64::structures::paging::{FrameAllocator, Mapper, Page, PageTableFlags as F};
+    let off = BOOT_INFO.get().unwrap().physical_memory_offset;
+    let mut mapper = unsafe { mm::paging::init(VirtAddr::new(off)) };
+    let code_va = 0x0000_5555_0000_0000u64;
+    let stack_va = 0x0000_5555_0001_0000u64;
+    let flags = F::PRESENT | F::WRITABLE | F::USER_ACCESSIBLE;
+    let mut g = mm::bitmap::FRAMES.lock();
+    let fa = g.as_mut().unwrap();
+
+    let code_frame = fa.allocate_frame().unwrap();
+    let stack_frame = fa.allocate_frame().unwrap();
+    unsafe {
+        mapper.map_to(Page::containing_address(VirtAddr::new(code_va)), code_frame, flags, fa).unwrap().flush();
+        mapper.map_to(Page::containing_address(VirtAddr::new(stack_va)), stack_frame, flags, fa).unwrap().flush();
+        // code máy: `jmp $` = EB FE
+        let dst = (off + code_frame.start_address().as_u64()) as *mut u8;
+        dst.write(0xEB);
+        dst.add(1).write(0xFE);
+    }
+    drop(g);
+    println!("Vao ring 3...");
+    unsafe { arch::x86_64::usermode::enter_usermode(code_va, stack_va + 4096) };
 }
 
 #[cfg(not(test))]
@@ -81,21 +104,4 @@ fn panic(info: &PanicInfo) -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     testing::test_panic_handler(info)
-}
-
-#[cfg(not(test))]
-fn busy(c: char) {
-    loop {
-        print!("{}", c);
-        for _ in 0..5_000_000 {
-            core::hint::spin_loop();
-        }
-    }
-}
-
-#[cfg(not(test))]
-fn demo() {
-    kernel::sched::spawn(|| busy('A'));
-    kernel::sched::spawn(|| busy('B'));
-    kernel::sched::set_preempt(true);
 }

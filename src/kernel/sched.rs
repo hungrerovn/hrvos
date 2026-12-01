@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use crate::arch::x86_64::context::switch_context;
 use alloc::{boxed::Box, vec, vec::Vec};
 use spin::Mutex;
