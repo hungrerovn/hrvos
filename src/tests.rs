@@ -90,3 +90,49 @@ fn heap_long_lived_data_survives_churn() {
     }
     assert_eq!(*long, 1234);
 }
+
+#[test_case]
+fn bitmap_free_then_alloc_reuses_frame() {
+    use ::x86_64::structures::paging::FrameDeallocator;
+    let mut g = crate::mm::bitmap::FRAMES.lock();
+    let fa = g.as_mut().unwrap();
+    let a = fa.allocate_frame().unwrap();
+    let b = fa.allocate_frame().unwrap();
+    assert_ne!(a, b);
+    unsafe { fa.deallocate_frame(a) };
+    assert_eq!(fa.allocate_frame().unwrap(), a);
+    unsafe {
+        fa.deallocate_frame(a);
+        fa.deallocate_frame(b);
+    }
+}
+
+#[test_case]
+fn bitmap_frames_are_unique() {
+    use ::x86_64::structures::paging::FrameDeallocator;
+    let mut g = crate::mm::bitmap::FRAMES.lock();
+    let fa = g.as_mut().unwrap();
+    let mut got = Vec::new();
+    let mut seen = alloc::collections::BTreeSet::new();
+    for _ in 0..500 {
+        let f = fa.allocate_frame().unwrap();
+        assert!(seen.insert(f.start_address().as_u64()), "frame cap trung");
+        got.push(f);
+    }
+    for f in got {
+        unsafe { fa.deallocate_frame(f) };
+    }
+}
+
+#[test_case]
+fn bitmap_counts_are_consistent() {
+    use ::x86_64::structures::paging::FrameDeallocator;
+    let mut g = crate::mm::bitmap::FRAMES.lock();
+    let fa = g.as_mut().unwrap();
+    let before = fa.free_frames();
+    let f = fa.allocate_frame().unwrap();
+    assert_eq!(fa.free_frames(), before - 1);
+    unsafe { fa.deallocate_frame(f) };
+    assert_eq!(fa.free_frames(), before);
+}
+

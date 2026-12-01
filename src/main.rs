@@ -32,9 +32,16 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     println!("Hello HrvOS!");
     arch::x86_64::init();
 
-    let mut fa = unsafe { mm::frame::BumpFrameAllocator::init(&boot_info.memory_map) };
-    let mut mapper = unsafe { mm::paging::init(VirtAddr::new(boot_info.physical_memory_offset)) };
-    mm::heap::init(&mut mapper, &mut fa).expect("heap init failed");
+    *mm::bitmap::FRAMES.lock() = Some(unsafe {
+        mm::bitmap::BitmapFrameAllocator::init(&boot_info.memory_map, boot_info.physical_memory_offset)
+    });
+    {
+        let mut mapper =
+            unsafe { mm::paging::init(VirtAddr::new(boot_info.physical_memory_offset)) };
+        let mut guard = mm::bitmap::FRAMES.lock();
+        let fa = guard.as_mut().unwrap();
+        mm::heap::init(&mut mapper, fa).expect("heap init failed");
+    }
     arch::x86_64::enable_interrupts();
 
     #[cfg(test)]
@@ -43,7 +50,8 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         arch::x86_64::hlt_loop();
     }
 
-    println!("Heap OK: {:#x}, {} KiB", mm::heap::HEAP_START, mm::heap::HEAP_SIZE / 1024);
+    let free = mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
+    println!("Free frames: {} ({} KiB)", free, free * 4);
     let b = Box::new(41);
     let mut v = Vec::new();
     v.push(*b + 1);
