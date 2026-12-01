@@ -6,6 +6,7 @@
 mod lib;
 mod arch;
 mod drivers;
+mod mm;
 
 use core::panic::PanicInfo;
 
