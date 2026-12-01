@@ -18,6 +18,7 @@ mod testing;
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(test))]
 use alloc::{boxed::Box, vec::Vec};
 use bootloader::{entry_point, BootInfo};
 use core::panic::PanicInfo;
@@ -52,16 +53,21 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         arch::x86_64::hlt_loop();
     }
 
+    #[cfg(not(test))]
+    kernel_demo();
+    arch::x86_64::hlt_loop()
+}
+
+#[cfg(not(test))]
+fn kernel_demo() {
     let free = mm::bitmap::FRAMES.lock().as_ref().unwrap().free_frames();
     println!("Free frames: {} ({} KiB)", free, free * 4);
     let b = Box::new(41);
     let mut v = Vec::new();
     v.push(*b + 1);
     println!("Box/Vec: {:?}", v);
-    #[cfg(not(test))]
     demo();
 
-    arch::x86_64::hlt_loop()
 }
 
 #[cfg(not(test))]

@@ -51,7 +51,7 @@ pub fn spawn(entry: fn()) {
         for i in 0..6 {
             p.add(i).write(0); // r15 r14 r13 r12 rbx rbp
         }
-        p.add(6).write(task_trampoline as usize); // địa chỉ `ret` nhảy tới
+        p.add(6).write(task_trampoline as *const () as usize); // địa chỉ `ret` nhảy tới
         p.add(7).write(0); // return address giả của trampoline
     }
     interrupts::without_interrupts(|| {

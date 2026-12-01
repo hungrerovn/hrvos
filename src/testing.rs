@@ -1,4 +1,3 @@
-use crate::{print, println};
 use core::panic::PanicInfo;
 
 #[derive(Clone, Copy)]

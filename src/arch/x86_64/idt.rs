@@ -1,5 +1,4 @@
 use super::{gdt, pic};
-use crate::println;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
