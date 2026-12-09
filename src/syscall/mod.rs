@@ -1,6 +1,5 @@
 use crate::kernel::sched::{current_id, with_current_asp, with_current_fds};
 use crate::mm::addrspace::user_range_ok;
-use crate::println;
 
 /// Công tắc log debug của kernel (false = im lặng).
 const LOG_EXIT: bool = false; // "[process exit, code=N]" (xem mã thoát trong shell: `echo $?`)

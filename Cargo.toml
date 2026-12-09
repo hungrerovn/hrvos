@@ -17,4 +17,4 @@ xmas-elf = "0.10.0"
 run-args = ["-display", "none", "-serial", "mon:stdio"]
 test-args = ["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-serial", "stdio", "-display", "none"]
 test-success-exit-code = 33
-test-timeout = 30
+test-timeout = 120

@@ -1,31 +1,16 @@
-# Chặn toàn bộ mặc định
-*
+# Chặn tất cả mặc định
+/*
 
-# Cho phép các thư mục code/config của hrvos
+# Cho phép file & thư mục cốt lõi
 !.gitignore
 !.cargo/
-!.cargo/**
-!src/
-!src/**
-!userland/
-!userland/**
-
-# Các file gốc của repo
 !Cargo.toml
 !Cargo.lock
 !x86_64-hrvos.json
+!src/
 
-# Chặn lại file rác bên trong các thư mục đã mở
-*.swp
-*.swo
-*~
-*.tmp
-*.bak
-*.o
-*.bin
-*.elf
-*.tar
-*.img
-*.iso
-__pycache__/
+# Cho phép thư mục userland nhưng chặn file build/archive nếu có
+!userland/
+userland/*.elf
+userland/initrd.tar
 
